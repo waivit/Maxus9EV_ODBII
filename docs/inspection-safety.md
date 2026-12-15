@@ -6,6 +6,10 @@ uses to inspect customers' cars (hub handoff H-0138). The website's terms of use
 nothing in the car*. This document records how the firmware enforces that, and
 where it cannot.
 
+This policy covers the **ESP32 inspection device**. The Android app for the
+owner's own car ([`android-app.md`](android-app.md)) starts from the same
+allowlist. Any exception for that app is documented there and never applies here.
+
 ## The rule
 
 The ELM327 will put any frame on the bus that it is told to. The adapter

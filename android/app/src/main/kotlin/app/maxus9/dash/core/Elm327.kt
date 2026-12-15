@@ -1,0 +1,79 @@
+package app.maxus9.dash.core
+
+import java.io.IOException
+
+/** Byte link to the adapter: Bluetooth in the car, [DemoLink] at the desk. */
+interface Link {
+    @Throws(IOException::class) fun write(s: String)
+    /** Whatever has arrived, possibly empty. Must not block. */
+    @Throws(IOException::class) fun poll(): String
+    fun close()
+}
+
+class BlockedCommandException(cmd: String) : IllegalArgumentException("BLOCKED: $cmd")
+
+/**
+ * The only path to the car. Single-threaded: one command at a time, and each
+ * one must pass [SafetyGate] before it is written.
+ */
+class Elm327(
+    private val link: Link,
+    private val log: (String) -> Unit = {},
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
+    private val sleep: (Long) -> Unit = { Thread.sleep(it) },
+) {
+    private var header = ""
+    private var silent = 0
+
+    /** Reply text with CR turned into spaces, or null if no prompt arrived. */
+    fun command(cmd: String, timeoutMs: Long = 2000): String? {
+        if (!SafetyGate.allowed(cmd)) {
+            log("BLOCKED $cmd")
+            throw BlockedCommandException(cmd)
+        }
+        link.poll()                                  // drop any late reply
+        link.write(cmd + "\r")
+        val sb = StringBuilder()
+        val end = clock() + timeoutMs
+        while (clock() < end) {
+            val got = link.poll()
+            if (got.isEmpty()) { sleep(5); continue }
+            sb.append(got)
+            if ('>' in got) {
+                silent = 0
+                val text = sb.filter { it != '>' }
+                    .map { if (it in ' '..'~') it else ' ' }.joinToString("").trim()
+                log("$cmd -> $text")
+                return text
+            }
+            if (sb.length > 8192) break              // not an ELM327 reply
+        }
+        log("$cmd -> [timeout]")
+        // A dropped Bluetooth link does not always raise an error by itself.
+        if (++silent >= 3) throw IOException("ELM327 stopped answering")
+        return null
+    }
+
+    fun init() {
+        command("ATZ", 5000)
+        for (c in listOf("ATE0", "ATL0", "ATS0", "ATH1", "ATAT2", "ATST96", "ATSP6")) {
+            if (command(c)?.contains("OK") != true) throw IOException("ELM327 init failed at $c")
+        }
+        header = ""
+    }
+
+    /** Service 22 read. Null unless the ECU answered this exact DID. */
+    fun read22(hdr: String, did: String): IntArray? {
+        if (hdr != header) {
+            header = ""
+            // Never send a request while the adapter may hold another header.
+            if (command("ATSH $hdr")?.contains("OK") != true) return null
+            header = hdr
+        }
+        val text = command("22 ${did.take(2)} ${did.drop(2)}") ?: return null
+        val r = Uds.parse22(text) ?: return null
+        if (r.did != did) return null
+        SafetyGate.scrubVin(r.data)
+        return r.data
+    }
+}

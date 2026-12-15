@@ -30,3 +30,13 @@ firmware/**/wifi_creds.h
 # ESP-IDF managed components downloaded at build time
 firmware/**/managed_components/
 firmware/**/dependencies.lock
+
+# Android app
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+android/keystore.properties
+*.jks
+*.apk

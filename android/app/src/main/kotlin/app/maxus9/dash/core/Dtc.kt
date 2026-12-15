@@ -1,7 +1,10 @@
 package app.maxus9.dash.core
 
-/** One trouble code. [status] is the UDS status byte, null for plain OBD codes. */
-class Dtc(val code: String, val status: Int?) {
+/**
+ * One trouble code. [status] is the UDS status byte and [bytes] the three code
+ * bytes as sent by the ECU ("1D 65 01"); both are null for plain OBD codes.
+ */
+class Dtc(val code: String, val status: Int?, val bytes: String? = null) {
     /** False when the only bits set say the ECU has not finished testing. */
     val isProblem get() = status == null || (status and FAILURE_BITS) != 0
 
@@ -29,13 +32,17 @@ class DtcReply(
     val answer: Answer, val codes: List<Dtc>, val nrc: Int?, val raw: String,
 )
 
-class DtcScan(val replies: List<DtcReply>) {
+class DtcScan(val replies: List<DtcReply>, internal val elm: Elm327, internal val at: Long) {
     private val codes = replies.flatMap { it.codes }
     val problems get() = codes.filter { it.isProblem }.map { it.code }.distinct().size
     val untested get() = codes.filterNot { it.isProblem }.map { it.code }.distinct().size
     val answered get() = replies.any { it.answer != Answer.NONE }
     /** ECUs whose codes are unknown: the scan cannot call these clean. */
     val unread get() = replies.filter { it.ecu != FUNCTIONAL && it.answer != Answer.OK }
+    /** ECUs whose whole list was read and that recorded a problem. */
+    val clearable get() = replies.filter { r ->
+        r.ecu != FUNCTIONAL && r.answer == Answer.OK && r.codes.any { it.isProblem }
+    }
 
     companion object { const val FUNCTIONAL = "7DF" }
 }
@@ -44,19 +51,17 @@ class DtcScan(val replies: List<DtcReply>) {
 class DtcReader(private val elm: Elm327) {
     fun scan(progress: (String) -> Unit = {}): DtcScan {
         val out = mutableListOf<DtcReply>()
-        // The normal adaptive timing is tuned for short live reads and can give
-        // up before an ECU sends a long code list. Use the longest fixed wait.
-        elm.command("ATAT0"); elm.command("ATST FF")
-        for ((name, ecu) in ECUS) {
-            progress(name)
-            out += uds(name, ecu)
+        elm.patiently {
+            for ((name, ecu) in ECUS) {
+                progress(name)
+                out += uds(name, ecu)
+            }
+            for ((name, mode) in OBD) {
+                progress(name)
+                out += obd(name, mode)
+            }
         }
-        for ((name, mode) in OBD) {
-            progress(name)
-            out += obd(name, mode)
-        }
-        elm.command("ATAT2"); elm.command("ATST 96")
-        return DtcScan(out)
+        return DtcScan(out, elm, elm.now())
     }
 
     private fun uds(name: String, ecu: String): DtcReply {
@@ -72,7 +77,8 @@ class DtcReader(private val elm: Elm327) {
         if (d[0] == 0x7F) return if (d.size >= 3) reply(Answer.REFUSED, nrc = d[2]) else reply(Answer.INCOMPLETE)
         if (d.size < 3 || d[1] != 0x02) return reply(Answer.INCOMPLETE)
         val codes = (3..d.size - 4 step 4).map { i ->
-            Dtc("${Uds.dtc(d[i], d[i + 1])}-%02X".format(d[i + 2]), d[i + 3])
+            Dtc("${Uds.dtc(d[i], d[i + 1])}-%02X".format(d[i + 2]), d[i + 3],
+                "%02X %02X %02X".format(d[i], d[i + 1], d[i + 2]))
         }
         return reply(if ((d.size - 3) % 4 == 0) Answer.OK else Answer.INCOMPLETE, codes)
     }

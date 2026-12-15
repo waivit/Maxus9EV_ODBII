@@ -7,7 +7,10 @@ import android.bluetooth.BluetoothSocket
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import app.maxus9.dash.core.ClearPermit
+import app.maxus9.dash.core.ClearReport
 import app.maxus9.dash.core.DemoLink
+import app.maxus9.dash.core.DtcClearer
 import app.maxus9.dash.core.DtcReader
 import app.maxus9.dash.core.DtcScan
 import app.maxus9.dash.core.Elm327
@@ -29,6 +32,7 @@ class ObdSession(
     private val onSnapshot: (Snapshot) -> Unit,
     private val onScanStep: (String) -> Unit,
     private val onScanDone: (DtcScan?) -> Unit,
+    private val onClearDone: (ClearReport?) -> Unit,
     private val log: (String) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -49,15 +53,24 @@ class ObdSession(
     /** Queues one code scan; live reading pauses meanwhile. False if not connected. */
     fun scan(): Boolean = run?.requestScan() ?: false
 
+    /** Queues one clear. A lost link drops it: it is never sent on a new one. */
+    fun clear(permits: List<ClearPermit>): Boolean = run?.requestClear(permits) ?: false
+
     private inner class Run(private val device: BluetoothDevice?, private val previous: Thread?) {
         @Volatile private var cancelled = false
         @Volatile private var socket: BluetoothSocket? = null
         @Volatile private var ready = false        // adapter initialised on this link
         @Volatile private var scanWanted = false
+        @Volatile private var clearWanted: List<ClearPermit>? = null
         val thread = Thread(::loop, "obd")
 
         fun requestScan(): Boolean {
             if (ready) scanWanted = true
+            return ready
+        }
+
+        fun requestClear(permits: List<ClearPermit>): Boolean {
+            if (ready) clearWanted = permits
             return ready
         }
 
@@ -93,6 +106,7 @@ class ObdSession(
                     }
                     if (cancelled) return
                     if (scanWanted) { scanWanted = false; post { onScanDone(null) } }
+                    if (clearWanted != null) { clearWanted = null; post { onClearDone(null) } }
                     val pause = BACKOFF[minOf(failures++, BACKOFF.size - 1)]
                     for (left in pause downTo 1) { phase(Phase.WAITING, left); Thread.sleep(1000) }
                 }
@@ -136,6 +150,11 @@ class ObdSession(
                     scanWanted = false
                     post { onScanDone(result) }
                 }
+                clearWanted?.let { permits ->
+                    val report = DtcClearer(elm).run(permits) { step -> post { onScanStep(step) } }
+                    clearWanted = null
+                    post { onClearDone(report) }
+                }
                 val ok = live.cycle()
                 val snap = live.snapshot()
                 if (ok > 0) onLive()
@@ -144,7 +163,7 @@ class ObdSession(
                 // Ask a sleeping car rarely: it may be off with the box still on.
                 val pause = if (ok == 0) 5000 else if (device == null) 300 else 50
                 val until = SystemClock.elapsedRealtime() + pause
-                while (!scanWanted && SystemClock.elapsedRealtime() < until) Thread.sleep(50)
+                while (!scanWanted && clearWanted == null && SystemClock.elapsedRealtime() < until) Thread.sleep(50)
             }
         }
     }

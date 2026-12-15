@@ -14,7 +14,8 @@ class BlockedCommandException(cmd: String) : IllegalArgumentException("BLOCKED: 
 
 /**
  * The only path to the car. Single-threaded: one command at a time, and each
- * one must pass [SafetyGate] before it is written.
+ * one must pass [SafetyGate] before it is written. The single exception is
+ * [clear], which needs a one-time [ClearPermit].
  */
 class Elm327(
     private val link: Link,
@@ -31,6 +32,11 @@ class Elm327(
             log("BLOCKED $cmd")
             throw BlockedCommandException(cmd)
         }
+        return exchange(cmd, timeoutMs)
+    }
+
+    /** Writes without checking. Only [command] and [clear] may call it. */
+    private fun exchange(cmd: String, timeoutMs: Long): String? {
         link.poll()                                  // drop any late reply
         link.write(cmd + "\r")
         val sb = StringBuilder()
@@ -54,6 +60,8 @@ class Elm327(
         return null
     }
 
+    internal fun now() = clock()
+
     fun init() {
         command("ATZ", 5000)
         for (c in listOf("ATE0", "ATL0", "ATS0", "ATH1", "ATAT2", "ATST96", "ATSP6")) {
@@ -64,13 +72,39 @@ class Elm327(
 
     /** Sends [cmd] to one ECU and returns the reply text, or null. */
     fun request(hdr: String, cmd: String, timeoutMs: Long = 2000): String? {
-        if (hdr != header) {
-            header = ""
-            // Never send a request while the adapter may hold another header.
-            if (command("ATSH $hdr")?.contains("OK") != true) return null
-            header = hdr
-        }
+        if (hdr != header && !address(hdr)) return null
         return command(cmd, timeoutMs)
+    }
+
+    /** Never send a request while the adapter may hold another header. */
+    private fun address(hdr: String): Boolean {
+        header = ""
+        if (command("ATSH $hdr")?.contains("OK") != true) return false
+        header = hdr
+        return true
+    }
+
+    /**
+     * Runs [block] with the longest fixed wait. The normal adaptive timing is
+     * tuned for short live reads and can give up before a slow ECU answers.
+     */
+    fun <T> patiently(block: () -> T): T {
+        command("ATAT0"); command("ATST FF")
+        val r = block()
+        command("ATAT2"); command("ATST 96")
+        return r
+    }
+
+    /** Clears trouble codes: the only write in the app. Sent once, never retried. */
+    fun clear(permit: ClearPermit): ClearStep {
+        // Always set the header again: an adapter that reset itself would
+        // otherwise send this to every ECU.
+        if (!address(permit.ecu)) return DtcClearer.notSent(permit, "ELM327 ไม่รับที่อยู่ของระบบนี้")
+        if (!permit.take(this)) {
+            log("BLOCKED ${permit.request}")
+            return DtcClearer.notSent(permit, "คำยืนยันหมดอายุ หรือเชื่อมต่อใหม่หลังสแกน ให้สแกนใหม่")
+        }
+        return DtcClearer.judge(permit, exchange(permit.request, 8000))
     }
 
     /** Service 22 read. Null unless the ECU answered this exact DID. */

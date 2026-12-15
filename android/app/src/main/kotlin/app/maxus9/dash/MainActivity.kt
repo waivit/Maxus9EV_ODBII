@@ -19,15 +19,24 @@ import android.os.Build
 import android.os.Bundle
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import app.maxus9.dash.core.Answer
+import app.maxus9.dash.core.ClearPermit
+import app.maxus9.dash.core.ClearReport
+import app.maxus9.dash.core.ClearResult
+import app.maxus9.dash.core.ClearStep
+import app.maxus9.dash.core.Dtc
+import app.maxus9.dash.core.DtcClearer
 import app.maxus9.dash.core.DtcReply
 import app.maxus9.dash.core.DtcScan
+import app.maxus9.dash.core.Fate
 import app.maxus9.dash.core.Pid
 import app.maxus9.dash.core.Snapshot
 import org.json.JSONArray
@@ -41,6 +50,10 @@ import kotlin.math.abs
 
 class MainActivity : Activity() {
     private enum class Page { LIVE, DIAG, INFO }
+    /** What the user asked to clear. [all] = every code in each listed ECU. */
+    private class Target(val codes: List<Pair<DtcReply, Dtc>>, val all: Boolean) {
+        val ecus get() = codes.map { it.first }.distinctBy { it.ecu }
+    }
     private class Tile(val name: TextView, val value: TextView)
 
     private lateinit var session: ObdSession
@@ -55,6 +68,10 @@ class MainActivity : Activity() {
     private var scanning = false
     private var showRaw = false
     private var scanStep: TextView? = null
+    private var target: Target? = null          // set while the confirmation is shown
+    private var clearing: Target? = null
+    private var clearFile: File? = null
+    private var cleared: Pair<Target, ClearReport>? = null
     private var snapshot: Snapshot? = null
     private var statusText = ""
     private var statusColor = MUTED
@@ -80,7 +97,7 @@ class MainActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        session = ObdSession(::onPhase, ::onSnapshot, ::onScanStep, ::onScanDone) { line ->
+        session = ObdSession(::onPhase, ::onSnapshot, ::onScanStep, ::onScanDone, ::onClearDone) { line ->
             runOnUiThread { addLog(line) }
         }
         build()
@@ -111,7 +128,8 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (page != Page.LIVE) { page = Page.LIVE; build() } else @Suppress("DEPRECATION") super.onBackPressed()
+        if (target != null) { target = null; build() }
+        else if (page != Page.LIVE) { page = Page.LIVE; build() } else @Suppress("DEPRECATION") super.onBackPressed()
     }
 
     private fun hasPermission() = Build.VERSION.SDK_INT < 31 ||
@@ -157,8 +175,9 @@ class MainActivity : Activity() {
     // ---------------------------- trouble codes ----------------------------
 
     private fun startScan() {
-        if (scanning) return
+        if (scanning || clearing != null) return
         scan = null
+        cleared = null
         showRaw = false
         scanning = session.scan()
         scanNote = if (scanning) "กำลังเริ่มสแกน…" else "ยังไม่ได้ต่อ ELM327 จึงสแกนไม่ได้"
@@ -166,9 +185,11 @@ class MainActivity : Activity() {
     }
 
     private fun abandonScan() {
-        if (!scanning) return
+        if (!scanning && clearing == null && target == null) return
+        target = null
+        if (clearing != null) { onClearDone(null); return }
+        if (scanning) scanNote = "การสแกนถูกยกเลิก · กดสแกนใหม่"
         scanning = false
-        scanNote = "การสแกนถูกยกเลิก · กดสแกนใหม่"
         if (page == Page.DIAG) build()
     }
 
@@ -194,16 +215,89 @@ class MainActivity : Activity() {
     /** Keeps the raw answers of the last 50 scans in the app's private storage. */
     private fun save(s: DtcScan, at: Date): Boolean = try {
         val dir = File(filesDir, "dtc").apply { mkdirs() }
-        val replies = JSONArray()
-        for (r in s.replies) replies.put(JSONObject().put("ecu", r.ecu).put("request", r.request)
-            .put("answer", r.answer.name).put("nrc", r.nrc ?: JSONObject.NULL).put("raw", r.raw))
         File(dir, stamp("yyyyMMdd-HHmmss", at) + ".json")
-            .writeText(JSONObject().put("time", at.time).put("replies", replies).toString(1))
+            .writeText(JSONObject().put("time", at.time).put("replies", json(s)).toString(1))
         dir.listFiles().orEmpty().sortedByDescending { it.name }.drop(50).forEach { it.delete() }
         true
     } catch (e: IOException) {
         addLog("save: ${e.message}")
         false
+    }
+
+    private fun json(s: DtcScan) = JSONArray().apply {
+        for (r in s.replies) put(JSONObject().put("ecu", r.ecu).put("request", r.request)
+            .put("answer", r.answer.name).put("nrc", r.nrc ?: JSONObject.NULL).put("raw", r.raw))
+    }
+
+    // ---------------------------- clearing codes ----------------------------
+
+    /** Runs when the confirm button has been held long enough. */
+    private fun startClear(t: Target) {
+        val s = scan
+        if (target !== t || s == null || scanning || clearing != null) return
+        target = null
+        cleared = null
+        val permits = if (t.all) t.ecus.map { ClearPermit.issue(s, it.ecu, null) }
+            else t.codes.map { (r, c) -> ClearPermit.issue(s, r.ecu, c) }
+        val ready = permits.filterNotNull()
+        scanNote = when {
+            ready.isEmpty() || ready.size != permits.size -> "ไม่ได้ล้าง · ผลสแกนเก่าเกิน 5 นาที ให้สแกนใหม่"
+            !demo && !saveBeforeClear(s, ready) -> "ไม่ได้ล้าง · บันทึกรหัสเดิมลงเครื่องไม่สำเร็จ"
+            !session.clear(ready) -> "ไม่ได้ล้าง · ยังไม่ได้ต่อ ELM327"
+            else -> { clearing = t; "กำลังตรวจว่ารถจอดอยู่…" }
+        }
+        build()
+    }
+
+    /** The codes must be on disk before anything is erased. These files are never pruned. */
+    private fun saveBeforeClear(s: DtcScan, permits: List<ClearPermit>): Boolean = try {
+        val now = Date()
+        val sends = JSONArray()
+        for (p in permits) sends.put(JSONObject().put("ecu", p.ecu).put("request", p.request))
+        val dir = File(filesDir, "clear").apply { mkdirs() }
+        clearFile = File(dir, stamp("yyyyMMdd-HHmmss", now) + ".json").apply {
+            writeText(JSONObject().put("time", now.time).put("before", json(s)).put("clear", sends).toString(1))
+        }
+        true
+    } catch (e: IOException) {
+        addLog("save: ${e.message}")
+        false
+    }
+
+    private fun saveAfterClear(r: ClearReport): Boolean {
+        val f = clearFile ?: return false
+        return try {
+            val steps = JSONArray()
+            for (x in r.steps) steps.put(JSONObject().put("ecu", x.ecu).put("request", x.request)
+                .put("result", x.result.name).put("nrc", x.nrc ?: JSONObject.NULL).put("raw", x.raw))
+            // A separate file, so a failed write cannot damage the record made before.
+            File(f.parentFile, f.nameWithoutExtension + "-result.json").writeText(JSONObject()
+                .put("steps", steps).put("after", r.after?.let(::json) ?: JSONObject.NULL).toString(1))
+            true
+        } catch (e: IOException) {
+            addLog("save: ${e.message}")
+            false
+        }
+    }
+
+    /** [r] null = the link was lost, so the command may or may not have been sent. */
+    private fun onClearDone(r: ClearReport?) {
+        val t = clearing ?: return
+        clearing = null
+        if (r == null) {
+            scan = null
+            scanNote = "การล้างถูกขัดจังหวะ · ไม่ทราบผล ให้สแกนใหม่"
+        } else {
+            cleared = t to r
+            scanNote = when {
+                demo -> "ตัวอย่าง · ไม่ใช่ผลจากรถ"
+                saveAfterClear(r) -> "บันทึกรหัสก่อนล้างและผลในเครื่องแล้ว"
+                else -> "บันทึกรหัสก่อนล้างแล้ว · บันทึกผลไม่สำเร็จ"
+            }
+            r.after?.let { scan = it }
+        }
+        clearFile = null
+        if (page == Page.DIAG) build()
     }
 
     private fun stamp(pattern: String, at: Date) = SimpleDateFormat(pattern, Locale.US).format(at)
@@ -234,9 +328,14 @@ class MainActivity : Activity() {
         val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         status = TextView(this).apply { textSize = 18f; maxLines = 2 }
         bar.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
-        bar.addView(button(if (demo) "ปิดตัวอย่าง" else "ตัวอย่าง") { demo = !demo; connect(); build() })
+        bar.addView(button(if (demo) "ปิดตัวอย่าง" else "ตัวอย่าง") {
+            demo = !demo
+            connect()
+            scan = null; cleared = null; scanNote = ""      // never mix made-up and real codes
+            build()
+        })
         for ((p, label) in listOf(Page.LIVE to "ค่าสด", Page.DIAG to "Diag", Page.INFO to "การเชื่อมต่อ"))
-            bar.addView(button(label) { page = p; build() }.apply { isEnabled = p != page })
+            bar.addView(button(label) { page = p; target = null; build() }.apply { isEnabled = p != page })
         root.addView(bar, LinearLayout.LayoutParams(-1, -2))
         val body = when (page) {
             Page.LIVE -> liveView()
@@ -313,13 +412,80 @@ class MainActivity : Activity() {
 
     private fun diagView(): View {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        col.line("อ่านรหัสปัญหา (DTC) เมื่อกดเท่านั้น · อ่านอย่างเดียว ไม่ล้างรหัส · ใช้ตอนรถจอดอยู่", MUTED)
-        col.addView(button("สแกน DTC") { startScan() }.apply { isEnabled = !scanning },
-            LinearLayout.LayoutParams(-2, -2))
-        scanStep = col.line(scanNote, if (demo) AMBER else MUTED)
-        scan?.let { showScan(col, it) }
+        val t = target
+        if (t != null) {
+            confirmView(col, t)
+        } else {
+            col.line("อ่านรหัสปัญหา (DTC) เมื่อกดเท่านั้น · ใช้ตอนรถจอดอยู่ · รหัสจะถูกล้างเมื่อยืนยันเท่านั้น", MUTED)
+            col.addView(button("สแกน DTC") { startScan() }.apply { isEnabled = !scanning && clearing == null },
+                LinearLayout.LayoutParams(-2, -2))
+            scanStep = col.line(scanNote, if (demo) AMBER else MUTED)
+            cleared?.let { (asked, r) -> showCleared(col, asked, r) }
+            scan?.let { showScan(col, it) }
+        }
         return ScrollView(this).apply { addView(col) }
     }
+
+    @SuppressLint("ClickableViewAccessibility")     // holding is the point: a tap must not clear
+    private fun confirmView(col: LinearLayout, t: Target) {
+        col.line(if (t.all) "ล้างรหัสทั้งหมด" else "ล้างรหัสนี้", Color.WHITE, 24f)
+        if (demo) col.line("ตัวอย่าง · ไม่ส่งอะไรไปที่รถ", AMBER)
+        for ((r, c) in t.codes) col.line("${c.code}   ${c.describe()} · ${r.name}", AMBER, 18f)
+        if (t.all) col.line("จะลบทุกรหัสใน " + t.ecus.joinToString(", ") { it.name } +
+            " รวมรหัสที่ยังทดสอบไม่เสร็จ", AMBER)
+        col.line("การล้างไม่ใช่การซ่อม ถ้าปัญหายังอยู่ รหัสจะกลับมา\n" +
+            "ข้อมูลที่ศูนย์ใช้วินิจฉัยอาจหายและกู้คืนไม่ได้ ควรถ่ายรูปรหัสไว้ก่อน")
+        val hold = button(HOLD) {}.apply { isEnabled = false }
+        val fire = Runnable { if (hold.isAttachedToWindow) startClear(t) }
+        fun release() { hold.removeCallbacks(fire); hold.text = HOLD }
+        hold.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.parent.requestDisallowInterceptTouchEvent(true)
+                    hold.text = "กดค้างไว้…"
+                    v.postDelayed(fire, 2000)
+                }
+                MotionEvent.ACTION_MOVE ->
+                    if (e.x < 0 || e.y < 0 || e.x > v.width || e.y > v.height) release()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> release()
+            }
+            true
+        }
+        col.addView(CheckBox(this).apply {
+            text = "รถจอดสนิท เกียร์ P"; textSize = 20f; setTextColor(Color.WHITE); minHeight = dp(52)
+            setOnCheckedChangeListener { _, on -> release(); hold.isEnabled = on }
+        }, LinearLayout.LayoutParams(-2, -2))
+        val row = LinearLayout(this)
+        row.addView(hold, LinearLayout.LayoutParams(-2, -2))
+        row.addView(button("ยกเลิก") { target = null; build() }, LinearLayout.LayoutParams(-2, -2))
+        col.addView(row)
+    }
+
+    private fun showCleared(col: LinearLayout, t: Target, r: ClearReport) {
+        col.line("ผลการล้าง", Color.WHITE, 22f)
+        for ((reply, c) in t.codes) {
+            val (text, color) = when (r.fate(reply.ecu, c)) {
+                Fate.GONE -> "หายแล้ว" to GREEN
+                Fate.STILL -> "ยังอยู่" to AMBER
+                Fate.UNKNOWN -> "ยังไม่ทราบผล" to AMBER
+                Fate.NOT_SENT -> "ไม่ได้ล้าง" to MUTED
+            }
+            col.line("${c.code}   $text · ${reply.name}", color, 18f)
+        }
+        for (s in r.steps) col.line("${s.ecu}: ${told(s)}", MUTED)
+        if (r.steps.size < t.ecus.size) col.line("หยุดก่อนครบทุกระบบ เพราะระบบก่อนหน้าไม่สำเร็จ", AMBER)
+        if (showRaw) for (s in r.steps)
+            col.line("${s.ecu} ${s.request} -> ${s.raw}", MUTED, 13f).typeface = Typeface.MONOSPACE
+    }
+
+    private fun told(s: ClearStep) = when (s.result) {
+        ClearResult.ACCEPTED -> "ระบบรับคำสั่งล้างแล้ว"
+        ClearResult.REFUSED -> "ระบบปฏิเสธ · ${DtcClearer.explain(s.nrc)}"
+        ClearResult.UNKNOWN -> "ส่งแล้ว แต่ไม่ได้คำตอบที่ชัดเจน"
+        ClearResult.NOT_SENT -> "ไม่ได้ส่งคำสั่ง · ${s.raw}"
+    }
+
+    private fun ask(t: Target) { target = t; build() }
 
     private fun showScan(col: LinearLayout, s: DtcScan) {
         if (!s.answered) {
@@ -332,6 +498,10 @@ class MainActivity : Activity() {
                     " · จึงยังบอกไม่ได้ว่าระบบเหล่านี้มีปัญหาหรือไม่", AMBER)
         }
         section(col, "บันทึกว่ามีปัญหา", s, AMBER) { it.isProblem }
+        val all = s.clearable.flatMap { r -> r.codes.filter { it.isProblem }.map { r to it } }
+        if (all.isNotEmpty()) col.addView(
+            button("ล้างทั้งหมดใน " + s.clearable.joinToString(", ") { it.name }) { ask(Target(all, true)) }
+                .apply { isEnabled = clearing == null }, LinearLayout.LayoutParams(-2, -2))
         section(col, "ยังทดสอบไม่เสร็จ · ไม่ใช่ปัญหา", s, MUTED) { !it.isProblem }
         col.line("ผลการติดต่อ", Color.WHITE, 18f)
         for (r in s.replies) col.line("${r.name} (${r.ecu}): ${outcome(r)}", MUTED)
@@ -342,11 +512,16 @@ class MainActivity : Activity() {
             col.line("${r.ecu} ${r.request} -> ${r.raw}", MUTED, 13f).typeface = Typeface.MONOSPACE
     }
 
-    private fun section(col: LinearLayout, title: String, s: DtcScan, color: Int, pick: (app.maxus9.dash.core.Dtc) -> Boolean) {
+    private fun section(col: LinearLayout, title: String, s: DtcScan, color: Int, pick: (Dtc) -> Boolean) {
         val rows = s.replies.flatMap { r -> r.codes.filter(pick).map { r to it } }
         if (rows.isEmpty()) return
         col.line(title, Color.WHITE, 18f)
-        for ((r, c) in rows) col.line("${c.code}   ${c.describe()} · ${r.name}", color, 18f)
+        for ((r, c) in rows) {
+            col.line("${c.code}   ${c.describe()} · ${r.name}", color, 18f)
+            if (c.isProblem && c.bytes != null && s.clearable.any { it === r })
+                col.addView(button("ล้างรหัสนี้") { ask(Target(listOf(r to c), false)) }
+                    .apply { isEnabled = clearing == null }, LinearLayout.LayoutParams(-2, -2))
+        }
     }
 
     private fun outcome(r: DtcReply) = when (r.answer) {
@@ -365,7 +540,7 @@ class MainActivity : Activity() {
         val c = resources.configuration
         line("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}")
         line("จอ ${m.widthPixels}×${m.heightPixels} px · ${c.screenWidthDp}×${c.screenHeightDp} dp")
-        line("app ${packageManager.getPackageInfo(packageName, 0).versionName} · อ่านอย่างเดียว")
+        line("app ${packageManager.getPackageInfo(packageName, 0).versionName} · อ่านอย่างเดียว ยกเว้นการล้าง DTC ที่ยืนยันเอง")
 
         val bt = adapter
         if (!hasPermission()) {
@@ -403,6 +578,7 @@ class MainActivity : Activity() {
 
     private companion object {
         val HINTS = listOf("OBD", "ELM", "VLINK", "V-LINK")
+        const val HOLD = "กดค้าง 2 วินาทีเพื่อล้าง"
         const val T_POWER = "กำลังไฟ"
         const val T_SOC = "ระดับประจุ (SOC ค่าดิบ)"
         const val T_RPM = "รอบมอเตอร์"

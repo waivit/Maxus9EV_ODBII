@@ -202,6 +202,136 @@ class CoreTest {
         for (st in listOf(0x2E, 0x28, 0x01, 0x04, 0x80, 0x51)) assertTrue(Dtc("X", st).isProblem)
     }
 
+    // ---- clearing codes ----
+    /** A connected rig with a finished scan. [answer] overrides the reply to "14 ...". */
+    private class ClearRig(rpm: String? = "7FFF", answer: String? = null, ecus: Set<String> = setOf("7E4")) {
+        var rpmData = rpm
+        var badHeader = ""
+        var mute = false                        // ECUs stop answering 19
+        val r = Rig(object : DemoLink() {
+            var hdr = ""
+            override fun data(did: String) = if (did == "B402") rpmData else super.data(did)
+            override fun reply(cmd: String): String {
+                if (cmd.startsWith("ATSH ")) { if (cmd.drop(5) == badHeader) return "?"; hdr = cmd.drop(5) }
+                if (cmd.startsWith("14") && answer != null) return answer
+                if (cmd == "19 02 FF" && mute) return "NO DATA"
+                if (cmd == "19 02 FF" && hdr != "7E4" && hdr in ecus)
+                    return codeList(listOf("0A800028")).replace("7EC", "%03X".format(hdr.toInt(16) + 8))
+                return super.reply(cmd)
+            }
+        })
+        val scan = r.elm.init().let { DtcReader(r.elm).scan() }
+        fun code(c: String) = scan.replies.flatMap { it.codes }.single { it.code == c }
+        fun permit(c: String?, ecu: String = "7E4") = ClearPermit.issue(scan, ecu, c?.let(::code))
+        fun run(vararg p: ClearPermit?) = DtcClearer(r.elm) { r.now += it }.run(p.map { it!! })
+        val sent get() = r.link.sent.filter { it.startsWith("14") || it.startsWith("04") }
+    }
+
+    @Test fun demoListMatchesTheCar() {
+        val r = Rig(DemoLink()); r.elm.init()
+        assertEquals(DemoLink.DTC_CCU.replace('\r', ' '), DtcReader(r.elm).scan().replies[2].raw.trim())
+    }
+
+    @Test fun clearsOneCodeOnce() {
+        val t = ClearRig()
+        val before = t.r.link.sent.size
+        val rep = t.run(t.permit("P1FC1-03"))
+        assertEquals(listOf("14 1F C1 03"), t.sent)
+        val log = t.r.link.sent.drop(before)
+        // Motor check first, and the header set again right before the write.
+        assertTrue(log.indexOf("22 B4 02") in 0 until log.indexOf("14 1F C1 03"))
+        assertEquals("ATSH 7E4", log[log.indexOf("14 1F C1 03") - 1])
+        assertEquals(ClearResult.ACCEPTED, rep.steps.single().result)
+        assertEquals(Fate.GONE, rep.fate("7E4", t.code("P1FC1-03")))
+        assertEquals(Fate.STILL, rep.fate("7E4", t.code("U1563-16")))
+        assertEquals(7, rep.after!!.replies[2].codes.size)
+        assertTrue(t.r.live.cycle() > 0)
+    }
+
+    @Test fun clearsAllInOneEcu() {
+        val t = ClearRig()
+        val rep = t.run(t.permit(null))
+        assertEquals(listOf("14 FF FF FF"), t.sent)
+        assertTrue(rep.after!!.replies[2].codes.isEmpty())
+        assertEquals(Answer.OK, rep.after!!.replies[2].answer)
+        assertEquals(Fate.GONE, rep.fate("7E4", t.code("P1D65-01")))
+    }
+
+    @Test fun permitNeedsAFreshCompleteScan() {
+        val t = ClearRig()
+        assertNull(t.permit(null, "7E5")); assertNull(t.permit(null, "7DF")); assertNull(t.permit(null, "7E0"))
+        assertNull("status 50 is not a problem", t.permit("P1FEF-87"))
+        assertNull(ClearPermit.issue(t.scan, "7E4", Dtc("P1FC1-03", 0x28, "1F C1 03")))
+        assertNull(ClearPermit.issue(ClearRig().scan, "7E4", t.code("P1FC1-03")))
+        t.r.now += ClearPermit.SCAN_AGE + 1
+        assertNull(t.permit("P1FC1-03"))
+    }
+
+    @Test fun permitWorksOnceAndOnlyHere() {
+        val t = ClearRig()
+        val p = t.permit("P1FC1-03")
+        t.run(p)
+        val again = t.run(p)
+        assertEquals(ClearResult.NOT_SENT, again.steps.single().result); assertNull(again.after)
+        assertEquals(Fate.NOT_SENT, again.fate("7E4", t.code("P1FC1-03")))
+        assertEquals(1, t.sent.size)
+        val late = ClearRig(); val q = late.permit(null); late.r.now += ClearPermit.LIFE + 1
+        assertEquals(ClearResult.NOT_SENT, late.run(q).steps.single().result)
+        val other = ClearRig()                                  // a new connection
+        assertEquals(ClearResult.NOT_SENT, other.run(ClearRig().permit(null)).steps.single().result)
+        assertTrue(late.sent.isEmpty() && other.sent.isEmpty())
+    }
+
+    @Test fun nothingIsSentUnlessTheCarStandsStill() {
+        for (rpm in listOf("8000", "7FFE", "8451", null)) {
+            val t = ClearRig(rpm)
+            val rep = t.run(t.permit(null))
+            assertEquals(ClearResult.NOT_SENT, rep.steps.single().result)
+            assertTrue(t.sent.isEmpty())
+        }
+        val t = ClearRig(); t.badHeader = "7E4"
+        assertEquals(ClearResult.NOT_SENT, t.run(t.permit(null)).steps.single().result)
+        assertTrue(t.sent.isEmpty())
+    }
+
+    @Test fun onlyAClearYesCounts() {
+        for ((answer, want) in listOf(
+            "7EC037F1431" to ClearResult.REFUSED, "7EC037F1478\r7EC037F147F" to ClearResult.REFUSED,
+            "7EC037F1478\r7EC0154" to ClearResult.ACCEPTED, "7EC037F1478" to ClearResult.UNKNOWN,
+            "NO DATA" to ClearResult.UNKNOWN, "?" to ClearResult.UNKNOWN, "7ED0154" to ClearResult.UNKNOWN,
+        )) {
+            val t = ClearRig(answer = answer)
+            val rep = t.run(t.permit("P1FC1-03"))
+            assertEquals(answer, want, rep.steps.single().result)
+            assertEquals(1, t.sent.size)
+            assertEquals("the code is still there", Fate.STILL, rep.fate("7E4", t.code("P1FC1-03")))
+        }
+    }
+
+    @Test fun unreadableRescanIsNotSuccess() {
+        val t = ClearRig()
+        val p = t.permit("P1FC1-03"); t.mute = true
+        val rep = t.run(p)
+        assertEquals(ClearResult.ACCEPTED, rep.steps.single().result)
+        assertEquals(Fate.UNKNOWN, rep.fate("7E4", t.code("P1FC1-03")))
+    }
+
+    @Test fun untestedAfterClearingCountsAsGone() {
+        val t = ClearRig()
+        val old = t.code("P1FC1-03")
+        val after = DtcScan(listOf(DtcReply("", "7E4", "", Answer.OK, listOf(Dtc("P1FC1-03", 0x50)), null, "")), t.r.elm, 0)
+        val step = ClearStep("7E4", "", ClearResult.ACCEPTED, null, "")
+        assertEquals(Fate.GONE, ClearReport(listOf(step), after).fate("7E4", old))
+    }
+
+    @Test fun clearAllStopsAtTheFirstFailure() {
+        val t = ClearRig(answer = "7ED037F1422", ecus = setOf("7E5", "7E4"))
+        assertEquals(listOf("7E5", "7E4"), t.scan.clearable.map { it.ecu })
+        val rep = t.run(t.permit(null, "7E5"), t.permit(null, "7E4"))
+        assertEquals(1, t.sent.size); assertEquals(1, rep.steps.size)
+        assertEquals(Fate.NOT_SENT, rep.fate("7E4", t.code("P1D65-01")))
+    }
+
     @Test fun deadLinkIsReported() {
         val r = Rig(object : DemoLink() { override fun poll() = "" })
         assertNull(r.elm.command("ATI")); assertNull(r.elm.command("ATI"))

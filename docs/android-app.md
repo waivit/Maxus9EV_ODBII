@@ -12,10 +12,11 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | 0 | Pair the box with the ELM327 | done at the car (user, PIN 1234) |
 | 1 | Live values | desk: unit tests pass, APK builds. Car pending (H10) |
 | 2 | Diag: read DTCs on request | desk: unit tests pass, APK builds. Car pending (H9) |
-| 3 | Diag: clear DTCs, one or all, with guards | planned |
+| 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
 
-Versions 0.1.0 and 0.2.0 send **read requests only**. Clearing (`04`, `14`) is refused by
-`SafetyGate.kt`, a port of `safety.c` with the same test cases.
+Versions 0.1.0 and 0.2.0 send **read requests only**. From 0.3.0 the app can also
+clear trouble codes, its only write. `SafetyGate.kt`, a port of `safety.c` with
+the same test cases, still refuses `04` and `14`. See the exception below.
 
 ## Use
 1. Turn the ESP32 off. The ELM327 accepts one client at a time.
@@ -45,6 +46,42 @@ on `7DF`.
   and IMCU did not answer on 2026-11-27. The cause is not known yet.
 - **คำตอบดิบ** shows the raw replies. The last 50 scans are kept in the app's
   private storage.
+
+## Diag: clearing trouble codes
+**This erases data in the car and cannot be undone.** It is not a repair: a code
+whose cause remains will come back. Photograph the codes first.
+
+- **ล้างรหัสนี้** sends `14 <3 code bytes>` to the ECU that reported the code.
+- **ล้างทั้งหมด** sends `14 FF FF FF` to each ECU that recorded a problem, one at a
+  time. It also removes that ECU's "not tested yet" codes.
+
+### The exception to the allowlist
+`Elm327.clear()` is the only way to send `14`. It takes a `ClearPermit`, not text:
+
+1. A permit needs a complete scan of that ECU, at most 5 minutes old, on the
+   same connection. A single code must be in that scan and record a problem.
+2. It works once and expires after 30 seconds.
+3. Motor speed (`B402`) is read just before each send and must be 0. No answer
+   means nothing is sent. Gear and road speed cannot be read on this car, so the
+   user also ticks "รถจอดสนิท เกียร์ P" and holds the button for 2 seconds.
+4. The codes are saved to `filesDir/clear` first. If saving fails, nothing is sent.
+5. The header is set again right before the write, so an adapter that reset
+   itself cannot broadcast it. `04` and `7DF` are never used.
+6. Nothing is retried. If the link drops, the request is dropped and the app says
+   the result is unknown. Clearing several ECUs stops at the first failure.
+7. A refusal is shown and left alone: no session change (`10`), no security
+   access (`27`), and no switch from one code to all codes.
+
+The app then scans again. **หายแล้ว** means the new scan no longer records the
+problem. The ECU's "yes" (`54`) alone is not enough.
+
+### First test at the car
+Gear P, READY, ESP32 off. Stop at the first step that fails.
+1. Try the whole flow in **ตัวอย่าง** mode to check the buttons on the box.
+2. Check the live values (H10), then scan and compare with 2026-11-27 (H9).
+3. Clear **one** historical code: `P1FC1-03` or `U1563-16`.
+4. Switch the car off and on, scan again, and look for new warnings on the dash.
+5. Only then consider clearing all.
 
 ## Build
 JDK 17, Android command-line tools, platform 34, build-tools 34.0.0.

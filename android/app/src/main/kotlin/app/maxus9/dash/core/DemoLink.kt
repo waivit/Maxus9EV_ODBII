@@ -21,6 +21,7 @@ open class DemoLink : Link {
         if (cmd == "ATZ") return "ELM327 v1.5"
         if (cmd.startsWith("ATSH ")) header = cmd.drop(5)
         if (cmd.startsWith("AT")) return "OK"
+        if (cmd == "19 02 FF" && header == "7E4") return DTC_CCU
         if (!cmd.startsWith("22 ")) return "NO DATA"
         val did = cmd.drop(3).replace(" ", "")
         val data = data(did) ?: return "NO DATA"
@@ -41,5 +42,11 @@ open class DemoLink : Link {
         "B057" -> "890B"
         "0112" -> "0E"
         else -> null
+    }
+
+    companion object {
+        /** The 8 codes read at the car on 2026-11-27, rebuilt as frames from the screenshot. */
+        const val DTC_CCU = "7EC10235902FF1D6501\r7EC212E1D831C501FC1\r7EC2203281FEF8750D5\r" +
+            "7EC23631628E0014250\r7EC24E0024250E00541\r7EC2550AAAAAAAAAAAA"
     }
 }

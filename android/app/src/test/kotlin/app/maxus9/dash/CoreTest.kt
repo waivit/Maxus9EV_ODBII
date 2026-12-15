@@ -144,6 +144,64 @@ class CoreTest {
         assertEquals(listOf("ATSH 7E3"), r.link.sent)
     }
 
+    // ---- DTC scan ----
+    @Test fun scanSeparatesProblemsFromUntested() {
+        val r = Rig(DemoLink())
+        r.elm.init()
+        val s = DtcReader(r.elm).scan()
+        val ccu = s.replies.single { it.ecu == "7E4" }
+        assertEquals(listOf("P1D65-01", "P1D83-1C", "P1FC1-03", "P1FEF-87", "U1563-16", "U2001-42", "U2002-42", "U2005-41"),
+            ccu.codes.map { it.code })
+        assertEquals(listOf(0x2E, 0x50, 0x28, 0x50, 0x28, 0x50, 0x50, 0x50), ccu.codes.map { it.status })
+        assertEquals(listOf("P1D65-01", "P1FC1-03", "U1563-16"), ccu.codes.filter { it.isProblem }.map { it.code })
+        assertEquals(3, s.problems); assertEquals(5, s.untested)
+        assertEquals(listOf("7E5", "7E3"), s.unread.map { it.ecu })
+        assertEquals("NO DATA", s.replies.first().raw)
+        assertTrue(r.link.sent.all(SafetyGate::allowed))
+        assertTrue(r.link.sent.none { it.startsWith("04") || it.startsWith("14") })
+        assertEquals(listOf("ATAT2", "ATST 96"), r.link.sent.takeLast(2))
+        assertTrue(r.live.cycle() > 0)               // live reading resumes
+    }
+
+    private fun scanWith(reply: (String, String) -> String?): DtcScan {
+        val r = Rig(object : DemoLink() {
+            var hdr = ""
+            override fun reply(cmd: String): String {
+                if (cmd.startsWith("ATSH ")) hdr = cmd.drop(5)
+                return if (cmd.startsWith("AT")) "OK" else reply(hdr, cmd) ?: "NO DATA"
+            }
+        })
+        return DtcReader(r.elm).scan()
+    }
+
+    @Test fun scanOutcomes() {
+        val s = scanWith { hdr, cmd -> when {
+            hdr == "7E5" -> "7ED037F1978\r7ED037F1911"           // refused after pending
+            hdr == "7E3" -> "7EB100B5902FF0A8000"                // list cut short
+            hdr == "7E4" -> "7EC035902FF"                        // answered, no codes
+            cmd == "03" -> "7E80443010133\r7EA024300"
+            else -> null
+        } }
+        assertEquals(listOf(Answer.REFUSED, Answer.INCOMPLETE, Answer.OK, Answer.OK, Answer.NONE, Answer.NONE),
+            s.replies.map { it.answer })
+        assertEquals(0x11, s.replies[0].nrc)
+        assertTrue(s.replies[2].codes.isEmpty())
+        assertEquals(listOf("P0133"), s.replies[3].codes.map { it.code })
+        assertEquals(1, s.problems)
+    }
+
+    @Test fun onlyPendingOrWrongEcuIsNotAnAnswer() {
+        val s = scanWith { hdr, _ -> when (hdr) { "7E5" -> "7ED037F1978"; "7E3" -> "7EC035902FF"; else -> null } }
+        assertEquals(Answer.INCOMPLETE, s.replies[0].answer)
+        assertEquals(Answer.NONE, s.replies[1].answer)
+        assertFalse(scanWith { _, _ -> null }.answered)
+    }
+
+    @Test fun statusBits() {
+        for (st in listOf(0x50, 0x10, 0x40, 0x00)) assertFalse(Dtc("X", st).isProblem)
+        for (st in listOf(0x2E, 0x28, 0x01, 0x04, 0x80, 0x51)) assertTrue(Dtc("X", st).isProblem)
+    }
+
     @Test fun deadLinkIsReported() {
         val r = Rig(object : DemoLink() { override fun poll() = "" })
         assertNull(r.elm.command("ATI")); assertNull(r.elm.command("ATI"))

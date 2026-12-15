@@ -25,12 +25,22 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import app.maxus9.dash.core.Answer
+import app.maxus9.dash.core.DtcReply
+import app.maxus9.dash.core.DtcScan
 import app.maxus9.dash.core.Pid
 import app.maxus9.dash.core.Snapshot
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
 class MainActivity : Activity() {
+    private enum class Page { LIVE, DIAG, INFO }
     private class Tile(val name: TextView, val value: TextView)
 
     private lateinit var session: ObdSession
@@ -39,7 +49,12 @@ class MainActivity : Activity() {
     private var logView: TextView? = null
 
     private var demo = false
-    private var showInfo = false
+    private var page = Page.LIVE
+    private var scan: DtcScan? = null
+    private var scanNote = ""
+    private var scanning = false
+    private var showRaw = false
+    private var scanStep: TextView? = null
     private var snapshot: Snapshot? = null
     private var statusText = ""
     private var statusColor = MUTED
@@ -65,7 +80,9 @@ class MainActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        session = ObdSession(::onPhase, ::onSnapshot) { line -> runOnUiThread { addLog(line) } }
+        session = ObdSession(::onPhase, ::onSnapshot, ::onScanStep, ::onScanDone) { line ->
+            runOnUiThread { addLog(line) }
+        }
         build()
         if (!hasPermission()) requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 1)
     }
@@ -82,6 +99,7 @@ class MainActivity : Activity() {
         window.decorView.removeCallbacks(ticker)
         session.stop()
         unregisterReceiver(btState)
+        abandonScan()
         snapshot = null
         showValues()
         super.onStop()
@@ -93,7 +111,7 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (showInfo) { showInfo = false; build() } else @Suppress("DEPRECATION") super.onBackPressed()
+        if (page != Page.LIVE) { page = Page.LIVE; build() } else @Suppress("DEPRECATION") super.onBackPressed()
     }
 
     private fun hasPermission() = Build.VERSION.SDK_INT < 31 ||
@@ -105,6 +123,7 @@ class MainActivity : Activity() {
         session.stop()
         snapshot = null
         showValues()
+        abandonScan()
         if (demo) { session.start(null); return }
         val bt = adapter
         when {
@@ -135,6 +154,60 @@ class MainActivity : Activity() {
 
     private fun onSnapshot(s: Snapshot) { snapshot = s; showValues() }
 
+    // ---------------------------- trouble codes ----------------------------
+
+    private fun startScan() {
+        if (scanning) return
+        scan = null
+        showRaw = false
+        scanning = session.scan()
+        scanNote = if (scanning) "กำลังเริ่มสแกน…" else "ยังไม่ได้ต่อ ELM327 จึงสแกนไม่ได้"
+        build()
+    }
+
+    private fun abandonScan() {
+        if (!scanning) return
+        scanning = false
+        scanNote = "การสแกนถูกยกเลิก · กดสแกนใหม่"
+        if (page == Page.DIAG) build()
+    }
+
+    private fun onScanStep(name: String) {
+        scanNote = "กำลังอ่าน $name…"
+        scanStep?.text = scanNote
+    }
+
+    private fun onScanDone(result: DtcScan?) {
+        if (!scanning) return
+        scanning = false
+        scan = result
+        val now = Date()
+        scanNote = when {
+            result == null -> "การเชื่อมต่อหลุดระหว่างสแกน · กดสแกนใหม่"
+            demo -> "ตัวอย่าง · ไม่ใช่ผลจากรถ"
+            else -> "สแกนเมื่อ " + stamp("HH:mm:ss", now) +
+                if (save(result, now)) " · บันทึกในเครื่องแล้ว" else " · บันทึกในเครื่องไม่สำเร็จ"
+        }
+        if (page == Page.DIAG) build()
+    }
+
+    /** Keeps the raw answers of the last 50 scans in the app's private storage. */
+    private fun save(s: DtcScan, at: Date): Boolean = try {
+        val dir = File(filesDir, "dtc").apply { mkdirs() }
+        val replies = JSONArray()
+        for (r in s.replies) replies.put(JSONObject().put("ecu", r.ecu).put("request", r.request)
+            .put("answer", r.answer.name).put("nrc", r.nrc ?: JSONObject.NULL).put("raw", r.raw))
+        File(dir, stamp("yyyyMMdd-HHmmss", at) + ".json")
+            .writeText(JSONObject().put("time", at.time).put("replies", replies).toString(1))
+        dir.listFiles().orEmpty().sortedByDescending { it.name }.drop(50).forEach { it.delete() }
+        true
+    } catch (e: IOException) {
+        addLog("save: ${e.message}")
+        false
+    }
+
+    private fun stamp(pattern: String, at: Date) = SimpleDateFormat(pattern, Locale.US).format(at)
+
     private fun setStatus(text: String, color: Int) {
         statusText = text; statusColor = color
         status.text = "●  $text"; status.setTextColor(color)
@@ -150,6 +223,7 @@ class MainActivity : Activity() {
 
     private fun build() {
         logView = null
+        scanStep = null
         tiles.clear()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -161,9 +235,15 @@ class MainActivity : Activity() {
         status = TextView(this).apply { textSize = 18f; maxLines = 2 }
         bar.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
         bar.addView(button(if (demo) "ปิดตัวอย่าง" else "ตัวอย่าง") { demo = !demo; connect(); build() })
-        bar.addView(button(if (showInfo) "ค่าสด" else "การเชื่อมต่อ") { showInfo = !showInfo; build() })
+        for ((p, label) in listOf(Page.LIVE to "ค่าสด", Page.DIAG to "Diag", Page.INFO to "การเชื่อมต่อ"))
+            bar.addView(button(label) { page = p; build() }.apply { isEnabled = p != page })
         root.addView(bar, LinearLayout.LayoutParams(-1, -2))
-        root.addView(if (showInfo) infoView() else liveView(), LinearLayout.LayoutParams(-1, 0, 1f))
+        val body = when (page) {
+            Page.LIVE -> liveView()
+            Page.DIAG -> diagView()
+            Page.INFO -> infoView()
+        }
+        root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
         setStatus(statusText, statusColor)
         showValues()
@@ -227,12 +307,59 @@ class MainActivity : Activity() {
         t.value.setTextColor(if (text == null) MUTED else color)
     }
 
+    private fun LinearLayout.line(t: String, color: Int = Color.WHITE, size: Float = 16f) =
+        TextView(context).apply { text = t; textSize = size; setTextColor(color); setPadding(0, dp(4), 0, dp(4)) }
+            .also { addView(it) }
+
+    private fun diagView(): View {
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.line("อ่านรหัสปัญหา (DTC) เมื่อกดเท่านั้น · อ่านอย่างเดียว ไม่ล้างรหัส · ใช้ตอนรถจอดอยู่", MUTED)
+        col.addView(button("สแกน DTC") { startScan() }.apply { isEnabled = !scanning },
+            LinearLayout.LayoutParams(-2, -2))
+        scanStep = col.line(scanNote, if (demo) AMBER else MUTED)
+        scan?.let { showScan(col, it) }
+        return ScrollView(this).apply { addView(col) }
+    }
+
+    private fun showScan(col: LinearLayout, s: DtcScan) {
+        if (!s.answered) {
+            col.line("ไม่สามารถติดต่อระบบใดได้ · เปิดรถให้เป็น READY แล้วสแกนใหม่", RED, 22f)
+        } else {
+            col.line("บันทึกว่ามีปัญหา ${s.problems} รหัส · ยังทดสอบไม่เสร็จ ${s.untested} รหัส",
+                if (s.problems > 0) AMBER else Color.WHITE, 22f)
+            if (s.unread.isNotEmpty())
+                col.line("อ่านไม่ได้: " + s.unread.joinToString(", ") { it.name } +
+                    " · จึงยังบอกไม่ได้ว่าระบบเหล่านี้มีปัญหาหรือไม่", AMBER)
+        }
+        section(col, "บันทึกว่ามีปัญหา", s, AMBER) { it.isProblem }
+        section(col, "ยังทดสอบไม่เสร็จ · ไม่ใช่ปัญหา", s, MUTED) { !it.isProblem }
+        col.line("ผลการติดต่อ", Color.WHITE, 18f)
+        for (r in s.replies) col.line("${r.name} (${r.ecu}): ${outcome(r)}", MUTED)
+        col.line("รหัสเหล่านี้ผู้ผลิตกำหนดเอง ยังไม่มีคำอธิบายทางการ ให้แจ้งรหัสกับศูนย์บริการ", MUTED)
+        col.addView(button(if (showRaw) "ซ่อนคำตอบดิบ" else "คำตอบดิบ") { showRaw = !showRaw; build() },
+            LinearLayout.LayoutParams(-2, -2))
+        if (showRaw) for (r in s.replies)
+            col.line("${r.ecu} ${r.request} -> ${r.raw}", MUTED, 13f).typeface = Typeface.MONOSPACE
+    }
+
+    private fun section(col: LinearLayout, title: String, s: DtcScan, color: Int, pick: (app.maxus9.dash.core.Dtc) -> Boolean) {
+        val rows = s.replies.flatMap { r -> r.codes.filter(pick).map { r to it } }
+        if (rows.isEmpty()) return
+        col.line(title, Color.WHITE, 18f)
+        for ((r, c) in rows) col.line("${c.code}   ${c.describe()} · ${r.name}", color, 18f)
+    }
+
+    private fun outcome(r: DtcReply) = when (r.answer) {
+        Answer.OK -> if (r.codes.isEmpty()) "ตอบ · ไม่มีรหัส" else "ตอบ · ${r.codes.size} รหัส"
+        Answer.REFUSED -> "ไม่รองรับหรือปฏิเสธคำขอ (NRC %02X)".fmt(r.nrc ?: 0)
+        Answer.INCOMPLETE -> "ตอบไม่ครบ · ลองสแกนใหม่"
+        Answer.NONE -> "ไม่สามารถติดต่อได้"
+    }
+
     @SuppressLint("MissingPermission")
     private fun infoView(): View {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        fun line(t: String, color: Int = Color.WHITE, size: Float = 16f) =
-            TextView(this).apply { text = t; textSize = size; setTextColor(color); setPadding(0, dp(4), 0, dp(4)) }
-                .also { col.addView(it) }
+        fun line(t: String, color: Int = Color.WHITE, size: Float = 16f) = col.line(t, color, size)
 
         val m = resources.displayMetrics
         val c = resources.configuration

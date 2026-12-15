@@ -46,7 +46,7 @@ class Elm327(
                 log("$cmd -> $text")
                 return text
             }
-            if (sb.length > 8192) break              // not an ELM327 reply
+            if (sb.length > 16384) break              // not an ELM327 reply
         }
         log("$cmd -> [timeout]")
         // A dropped Bluetooth link does not always raise an error by itself.
@@ -62,15 +62,20 @@ class Elm327(
         header = ""
     }
 
-    /** Service 22 read. Null unless the ECU answered this exact DID. */
-    fun read22(hdr: String, did: String): IntArray? {
+    /** Sends [cmd] to one ECU and returns the reply text, or null. */
+    fun request(hdr: String, cmd: String, timeoutMs: Long = 2000): String? {
         if (hdr != header) {
             header = ""
             // Never send a request while the adapter may hold another header.
             if (command("ATSH $hdr")?.contains("OK") != true) return null
             header = hdr
         }
-        val text = command("22 ${did.take(2)} ${did.drop(2)}") ?: return null
+        return command(cmd, timeoutMs)
+    }
+
+    /** Service 22 read. Null unless the ECU answered this exact DID. */
+    fun read22(hdr: String, did: String): IntArray? {
+        val text = request(hdr, "22 ${did.take(2)} ${did.drop(2)}") ?: return null
         val r = Uds.parse22(text) ?: return null
         if (r.did != did) return null
         SafetyGate.scrubVin(r.data)

@@ -40,6 +40,7 @@ import app.maxus9.dash.core.Dtc
 import app.maxus9.dash.core.DtcClearer
 import app.maxus9.dash.core.DtcReply
 import app.maxus9.dash.core.DtcScan
+import app.maxus9.dash.core.Exist
 import app.maxus9.dash.core.Fate
 import app.maxus9.dash.core.Module
 import app.maxus9.dash.core.Pid
@@ -567,7 +568,7 @@ class MainActivity : Activity() {
     private fun confirmView(col: LinearLayout, t: Target) {
         col.line(if (t.all) "ล้างรหัสทั้งหมด" else "ล้างรหัสนี้", Color.WHITE, 24f)
         if (demo) col.line("ตัวอย่าง · ไม่ส่งอะไรไปที่รถ", AMBER)
-        for ((r, c) in t.codes) col.line("${c.code}   ${c.describe()} · ${r.name}", AMBER, 18f)
+        for ((r, c) in t.codes) col.line(row(r, c), AMBER, 18f)
         if (t.all) col.line("จะลบทุกรหัสใน " + t.ecus.joinToString(", ") { it.name } +
             " รวมรหัสที่ยังทดสอบไม่เสร็จ", AMBER)
         col.line("การล้างไม่ใช่การซ่อม ถ้าปัญหายังอยู่ รหัสจะกลับมา\n" +
@@ -628,19 +629,27 @@ class MainActivity : Activity() {
         if (!s.answered) {
             col.line("ไม่สามารถติดต่อระบบใดได้ · เปิดรถให้เป็น READY แล้วสแกนใหม่", RED, 22f)
         } else {
-            col.line((if (s.problems > 0) "บันทึกว่ามีปัญหา ${s.problems} รหัส" else "ไม่พบรหัสปัญหาในระบบที่อ่านได้") +
+            val found = s.replies.flatMap { it.codes }.filter { it.isProblem }
+            val recent = found.count { it.isRecent }
+            col.line((if (found.isEmpty()) "ไม่พบรหัสปัญหาในระบบที่อ่านได้"
+                else "Recent $recent รายการ · History ${found.size - recent} รายการ") +
                 (if (s.untested > 0) " · ยังทดสอบไม่เสร็จ ${s.untested} รหัส" else ""),
                 if (s.problems > 0) AMBER else Color.WHITE, 22f)
             if (s.unread.isNotEmpty())
                 col.line("อ่านไม่ได้: " + s.unread.joinToString(", ") { it.name } +
                     " · จึงยังบอกไม่ได้ว่าระบบเหล่านี้มีปัญหาหรือไม่", AMBER)
         }
-        section(col, "บันทึกว่ามีปัญหา", s, AMBER) { it.isProblem }
+        if (s.problems > 0) col.line("Exist = ตอนนี้ยังเป็นอยู่ไหม: Yes ตรวจล่าสุดไม่ผ่าน · No ตรวจล่าสุดผ่าน · " +
+            "Unknown รอบนี้ยังไม่ได้ตรวจ", MUTED)
+        section(col, "Recent · ควรตรวจสอบ", "กำลังเกิด หรือพบเมื่อไม่นานนี้ · ไม่ได้บอกความรุนแรง", s, AMBER) { it.isRecent }
+        section(col, "History · ประวัติ", "เคยเกิด แต่ไม่พบในช่วงล่าสุด · ไม่ได้แปลว่าซ่อมแล้ว", s, Color.WHITE) {
+            it.isProblem && !it.isRecent
+        }
         val all = s.clearable.flatMap { r -> r.codes.filter { it.isProblem }.map { r to it } }
         if (all.isNotEmpty()) col.addView(
             button("ล้างทั้งหมดใน " + s.clearable.joinToString(", ") { it.name }) { ask(Target(all, true)) }
                 .apply { isEnabled = clearing == null }, LinearLayout.LayoutParams(-2, -2))
-        section(col, "ยังทดสอบไม่เสร็จ · ไม่ใช่ปัญหา", s, MUTED) { !it.isProblem }
+        section(col, "ยังทดสอบไม่เสร็จ", "ไม่ใช่ปัญหา", s, MUTED) { !it.isProblem }
         col.line("ผลการติดต่อ", Color.WHITE, 18f)
         for (r in s.replies) col.line("${r.name} (${r.ecu}): ${outcome(r)}", MUTED)
         col.line("รหัสเหล่านี้ผู้ผลิตกำหนดเอง ยังไม่มีคำอธิบายทางการ ให้แจ้งรหัสกับศูนย์บริการ", MUTED)
@@ -650,12 +659,17 @@ class MainActivity : Activity() {
             col.line("${r.ecu} ${r.request} -> ${r.raw}", MUTED, 13f).typeface = Typeface.MONOSPACE
     }
 
-    private fun section(col: LinearLayout, title: String, s: DtcScan, color: Int, pick: (Dtc) -> Boolean) {
-        val rows = s.replies.flatMap { r -> r.codes.filter(pick).map { r to it } }
+    /** "P1D65-01   Exist: No   CCU (2E)" */
+    private fun row(r: DtcReply, c: Dtc) = "${c.code}   Exist: ${c.exist.text}   " +
+        r.name.substringAfter('(').substringBefore(')') + (c.status?.let { " (%02X)".fmt(it) } ?: "")
+
+    private fun section(col: LinearLayout, title: String, note: String, s: DtcScan, color: Int, pick: (Dtc) -> Boolean) {
+        val rows = s.replies.flatMap { r -> r.codes.filter(pick).map { r to it } }.sortedBy { it.second.urgency }
         if (rows.isEmpty()) return
-        col.line(title, Color.WHITE, 18f)
+        col.line(title, Color.WHITE, 20f)
+        col.line(note, MUTED, 14f)
         for ((r, c) in rows) {
-            col.line("${c.code}   ${c.describe()} · ${r.name}", color, 18f)
+            col.line(row(r, c), if (c.exist == Exist.YES) RED else color, 18f)
             if (c.isProblem && c.bytes != null && s.clearable.any { it === r })
                 col.addView(button("ล้างรหัสนี้") { ask(Target(listOf(r to c), false)) }
                     .apply { isEnabled = clearing == null }, LinearLayout.LayoutParams(-2, -2))
@@ -667,7 +681,7 @@ class MainActivity : Activity() {
         Answer.REFUSED -> "ไม่รองรับหรือปฏิเสธคำขอ (NRC %02X)".fmt(r.nrc ?: 0)
         Answer.INCOMPLETE -> "ตอบไม่ครบ${count(r)} · ลองสแกนใหม่"
         Answer.TOO_LONG -> "รายการยาวเกินที่ ELM327 รับได้${count(r)}"
-        Answer.NONE -> "ไม่สามารถติดต่อได้"
+        Answer.NONE -> if (r.ecu == DtcScan.FUNCTIONAL) "รถไม่ตอบคำขอแบบนี้" else "ไม่สามารถติดต่อได้"
     }
 
     private fun count(r: DtcReply) = r.announced?.let { " (รถแจ้งว่ามี $it รหัส)" }.orEmpty()

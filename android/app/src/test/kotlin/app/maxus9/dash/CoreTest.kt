@@ -338,7 +338,9 @@ class CoreTest {
     }
 
     @Test fun nothingIsSentUnlessTheCarStandsStill() {
-        for (rpm in listOf("8000", "7FFE", "8451", null)) {
+        for (rpm in listOf("7FFE", "8004", "7FFA"))          // parked: -1, +5, -5 rpm
+            assertEquals(ClearResult.ACCEPTED, ClearRig(rpm).let { it.run(it.permit(null)) }.steps.single().result)
+        for (rpm in listOf("8005", "7FF9", "8451", null)) {
             val t = ClearRig(rpm)
             val rep = t.run(t.permit(null))
             assertEquals(ClearResult.NOT_SENT, rep.steps.single().result)
@@ -419,6 +421,28 @@ class CoreTest {
         assertThrows(IOException::class.java) { copy(40_000, sha) }
         assertThrows(IOException::class.java) { copy(39_999, good) }
         assertThrows(IOException::class.java) { copy(40_001, good) }
+    }
+
+    /** Raw replies to "19 02 AF" photographed at the car on 2026-12-16; the last 7EB frame was cut off. */
+    @Test fun recentAndHistory() {
+        val s = scanWith { hdr, _ -> when (hdr) {
+            "7E5" -> "7ED100B5902FFD56316 7ED21201E480020AAAA"
+            "7E3" -> "7EB10275902FF162396 7EB2120D2698720D782 7EB228720D563166C1C 7EB2373006C3191006C " +
+                "7EB24316D006C319416 7EB256C1DC0006CAAAA"
+            "7E4" -> "7EC100B5902FF1D6501 7EC212E1FC10328AAAA"
+            else -> null
+        } }
+        assertTrue(s.unread.isEmpty()); assertEquals(12, s.problems)
+        val all = s.replies.flatMap { r -> r.codes.map { r.ecu to it } }
+        assertEquals(listOf("U1563-16", "P1C73-00", "P3191-00", "P316D-00", "P3194-16", "P1DC0-00", "P1D65-01"),
+            all.filter { it.second.isRecent }.map { it.second.code })
+        assertEquals(listOf("U1563-16", "P1E48-00", "P1623-96", "U1269-87", "U1782-87", "P1FC1-03"),
+            all.filterNot { it.second.isRecent }.map { it.second.code })
+        assertEquals("P1D65-01", all.map { it.second }.filter { it.isRecent }.minByOrNull { it.urgency }!!.code)
+        for ((st, want) in listOf(0x2E to Exist.NO, 0x28 to Exist.NO, 0x20 to Exist.NO, 0x6C to Exist.UNKNOWN,
+            0x2F to Exist.YES, 0x41 to Exist.YES)) assertEquals(want, Dtc("X", st).exist)
+        assertFalse("not tested is neither", Dtc("X", 0x50).isRecent)
+        assertTrue(Dtc("X", null).isRecent)
     }
 
     @Test fun deadLinkIsReported() {

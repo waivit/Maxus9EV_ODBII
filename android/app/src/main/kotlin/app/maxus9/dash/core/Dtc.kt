@@ -1,5 +1,8 @@
 package app.maxus9.dash.core
 
+/** Is the fault there now? UNKNOWN = the ECU has not tested it in this cycle. */
+enum class Exist(val text: String) { YES("Yes"), NO("No"), UNKNOWN("Unknown") }
+
 /**
  * One trouble code. [status] is the UDS status byte and [bytes] the three code
  * bytes as sent by the ECU ("1D 65 01"); both are null for plain OBD codes.
@@ -8,19 +11,28 @@ class Dtc(val code: String, val status: Int?, val bytes: String? = null) {
     /** False when the only bits set say the ECU has not finished testing. */
     val isProblem get() = status == null || (status and FAILURE_BITS) != 0
 
-    /** Plain words for the failure bits, per ISO 14229-1. */
-    fun describe(): String = status?.let { s ->
-        BITS.filter { s and it.first != 0 }.joinToString(" · ") { it.second }
-            .ifEmpty { "ยังทดสอบไม่เสร็จ" } + " (สถานะ %02X)".format(s)
-    } ?: "รหัส OBD มาตรฐาน"
+    /** Failing now, in this or the previous cycle, or asking for a warning lamp. */
+    val isRecent get() = isProblem && (status == null || (status and RECENT_BITS) != 0)
+
+    val exist get() = when {
+        status == null -> Exist.UNKNOWN
+        status and 0x01 != 0 -> Exist.YES               // the latest test failed
+        status and 0x40 != 0 -> Exist.UNKNOWN           // not tested in this cycle
+        else -> Exist.NO
+    }
+
+    /** Sorting key: failing now first, then failed in this cycle, then the rest. */
+    val urgency get() = when {
+        exist == Exist.YES -> 0
+        status != null && status and 0x02 != 0 -> 1
+        else -> 2
+    }
 
     companion object {
         // testFailed, failedThisCycle, pending, confirmed, failedSinceClear, warning lamp
         const val FAILURE_BITS = 0xAF
-        private val BITS = listOf(
-            0x80 to "สั่งไฟเตือน", 0x01 to "กำลังเกิดอยู่", 0x02 to "เกิดในรอบนี้",
-            0x08 to "ยืนยันแล้ว", 0x04 to "รอยืนยัน", 0x20 to "เคยเกิดตั้งแต่ล้างรหัสครั้งล่าสุด",
-        )
+        // testFailed, failedThisCycle, pending, warning lamp
+        private const val RECENT_BITS = 0x87
     }
 }
 

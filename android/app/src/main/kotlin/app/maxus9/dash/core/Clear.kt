@@ -1,6 +1,7 @@
 package app.maxus9.dash.core
 
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 
 /**
  * The right to send one clear command, once, to one ECU. [SafetyGate] keeps
@@ -78,12 +79,14 @@ class DtcClearer(private val elm: Elm327, private val sleep: (Long) -> Unit = { 
         // Gear and road speed do not answer on this car, so motor speed is the check.
         val rpm = elm.read22(Pid.MOTOR_RPM.ecu, Pid.MOTOR_RPM.did)?.let(Pid.MOTOR_RPM::decode)
         if (rpm == null) return notSent(p, "อ่านรอบมอเตอร์ไม่ได้ จึงยืนยันไม่ได้ว่ารถจอดอยู่")
-        if (rpm != 0.0) return notSent(p, "มอเตอร์กำลังหมุน ต้องจอดสนิทก่อน")
+        if (abs(rpm) > STANDSTILL_RPM) return notSent(p, "มอเตอร์กำลังหมุน ต้องจอดสนิทก่อน")
         return elm.patiently { elm.clear(p) }
     }
 
     companion object {
         private const val SETTLE = 3_000L
+        /** The parked car was seen reading -1 rpm on 2026-12-16. */
+        private const val STANDSTILL_RPM = 5.0
 
         fun notSent(p: ClearPermit, why: String) = ClearStep(p.ecu, p.request, ClearResult.NOT_SENT, null, why)
 

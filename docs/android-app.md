@@ -10,8 +10,8 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | Stage | Work | Status |
 | --- | --- | --- |
 | 0 | Pair the box with the ELM327 | done at the car (user, PIN 1234) |
-| 1 | Live values | at the car 2026-12-16 (0.2.0): all 9 values shown. Link stability open (H10) |
-| 2 | Diag: read DTCs on request | at the car 2026-12-16 (0.2.0): lists too long for the ELM327. Fixed in 0.3.1, car pending (H9) |
+| 1 | Live values | at the car 2026-12-16: all 3 boards read (0.5.0). Link stability open (H10) |
+| 2 | Diag: read DTCs on request | at the car 2026-12-16 (0.5.0): all 3 ECUs read completely (H9) |
 | – | App update from inside the app (0.4.0) | desk: rules unit tested, APK builds. Installing never tried on a device |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
 
@@ -59,10 +59,18 @@ on this car. Motor speed (`B402`) is shown instead.
 **Diag → สแกน DTC** runs once per press and pauses live reading. It sends
 `19 02 AF` to the BMS `7E5`, IMCU `7E3` and CCU `7E4`, then `03`, `07` and `0A`
 on `7DF`.
-- Mask `AF` asks only for codes with at least one failure bit
-  (**บันทึกว่ามีปัญหา**). Versions before 0.3.1 sent `FF`, which also returns every
+- Mask `AF` asks only for codes with at least one failure bit.
+  Versions before 0.3.1 sent `FF`, which also returns every
   code not tested yet: 54 from the BMS and 265 from the IMCU on 2026-12-16. The
   ELM327 cannot hold that much (`BUFFER FULL`), so both looked unreadable.
+- Codes are shown in two groups (from 0.5.1). Neither says how serious a fault is.
+  - **Recent · ควรตรวจสอบ:** failing now, failed in this or the previous cycle, or
+    asking for the warning lamp (any bit of `87`).
+  - **History · ประวัติ:** only "confirmed" (`08`) or "failed since last clear" (`20`).
+    It does not mean the fault was repaired.
+- **Exist** answers "is it there now?": `Yes` = the latest test failed (bit `01`),
+  `Unknown` = not tested in this cycle (bit `40`), otherwise `No`.
+- `03`, `07` and `0A` get no answer on this car. That is normal here.
 - Should an ECU ignore the mask, its untested codes are listed apart as
   **ยังทดสอบไม่เสร็จ · ไม่ใช่ปัญหา** (status `50` or `40`).
 - After a reply that is cut short the scan waits 3 s, because the ECU may still
@@ -88,8 +96,8 @@ whose cause remains will come back. Photograph the codes first.
 1. A permit needs a complete scan of that ECU, at most 5 minutes old, on the
    same connection. A single code must be in that scan and record a problem.
 2. It works once and expires after 30 seconds.
-3. Motor speed (`B402`) is read just before each send and must be 0. No answer
-   means nothing is sent. Gear and road speed cannot be read on this car, so the
+3. Motor speed (`B402`) is read just before each send and must be within
+   ±5 rpm, because the parked car was seen at -1. No answer means nothing is sent. Gear and road speed cannot be read on this car, so the
    user also ticks "รถจอดสนิท เกียร์ P" and holds the button for 2 seconds.
 4. The codes are saved to `filesDir/clear` first. If saving fails, nothing is sent.
 5. The header is set again right before the write, so an adapter that reset

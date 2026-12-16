@@ -13,17 +13,20 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | 1 | Live values | at the car 2026-12-16: all 3 boards read (0.5.0). Link stability open (H10) |
 | 2 | Diag: read DTCs on request | at the car 2026-12-16 (0.5.0): all 3 ECUs read completely (H9) |
 | – | App update from inside the app (0.4.0) | desk: rules unit tested, APK builds. Installing never tried on a device |
+| – | 12 V test board, code meanings, stored records (0.6.0) | desk: unit tests pass, APK builds. Car pending (H12–H15) |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
 
 Versions 0.1.0 and 0.2.0 send **read requests only**. From 0.3.0 the app can also
-clear trouble codes, its only write. `SafetyGate.kt`, a port of `safety.c` with
-the same test cases, still refuses `04` and `14`. See the exception below.
+clear trouble codes, its only write. `SafetyGate.kt`, a port of `safety.c`, still
+refuses `04` and `14`. It allows two reads that `safety.c` does not: `19 04` and
+`19 06` for one given code. A VIN in any raw reply is masked, also when the frames
+cut it into pieces. See the exception below.
 
 ## Use
 1. Turn the ESP32 off. The ELM327 accepts one client at a time.
 2. Pair the ELM327 in the box's Bluetooth settings (PIN 1234).
 3. Open the app and allow Bluetooth. It picks the paired device whose name
-   looks like an OBD adapter. Otherwise choose it under **การเชื่อมต่อ**.
+   looks like an OBD adapter. Otherwise choose it under **Connection**.
 4. Set the car to READY.
 
 Close other OBD apps first (Settings → Apps → **Force stop**). Car Scanner was
@@ -34,29 +37,42 @@ not a proven cause.
 
 | Board | Shows |
 | --- | --- |
-| หลัก | power, SOC, motor speed, current, pack voltage, battery temperature, cell spread, SOH, 12 V |
-| แบตเตอรี่ | highest and lowest cell with their cell numbers, spread, and the 12 modules |
-| ขับขี่ | power, motor speed, torque, motor temperature, regen level, odometer |
+| Main | power, SOC, motor speed, current, pack voltage, battery temperature, cell spread, SOH, 12 V |
+| Battery | highest and lowest cell with their cell numbers, spread, and the 12 modules |
+| Drive | power, motor speed, torque, motor temperature, regen level, odometer |
+| 12 V test | see below |
 
 Only the values of the board on the screen are read. The module values use the MG
-formulas, are **not confirmed on this car** (H7) and are labelled ทดลอง. The car
+formulas, are **not confirmed on this car** (H7) and the screen says so. The car
 gives two voltages per module, not one per cell. Torque follows driving, but its
 unit is unknown, so the raw number is shown.
 
-**หยุดอ่าน / เริ่มอ่าน** stops or starts reading. Stopping closes the Bluetooth link,
+**12 V test (from 0.6.0)** is for testing the findings in notes 17 and 18. Every value
+except the OBD one is **unconfirmed on this car** (H13–H15).
+- DC/DC output voltage, current, power, load, temperature and fault flags from the
+  CCU. If volts × amps does not match the watts, the tile says so.
+- 12 V at three places: CCU, IMCU and the OBD plug (`ATRV`, measured by the ELM327),
+  each with the lowest value since **Reset lows**, and the CCU − IMCU difference.
+- Red below 9 V or above 16 V, amber below 12 V (limits from the MG4 manuals).
+- The OBD voltage is read several times per round and also while the car is
+  silent. A dip shorter than about a second can still be missed.
+- **Record CSV** writes one row per round to `Download/MAXUS9/` on the box. Leaving
+  the board or the app stops it. The file holds no VIN.
+
+**Stop / Start** stops or starts reading. Stopping closes the Bluetooth link,
 so another app can use the ELM327, and lets the screen sleep. The choice is kept
 the next time the app opens. Codes cannot be scanned or cleared while stopped.
 On the Diag and connection pages the app only checks the link every 5 seconds.
 
 The app reads only while it is on the screen. Leaving it closes the Bluetooth
-link. A value that is too old turns into `--`. **ตัวอย่าง** shows made-up values
-without Bluetooth. **การเชื่อมต่อ** also lists the latest commands and replies.
+link. A value that is too old turns into `--`. **Demo** shows made-up values
+without Bluetooth. **Connection** also lists the latest commands and replies.
 
 Gear and vehicle speed are not shown: `B900`, `BA00` and `000D` return nothing
 on this car. Motor speed (`B402`) is shown instead.
 
 ## Diag: reading trouble codes
-**Diag → สแกน DTC** runs once per press and pauses live reading. It sends
+**Diag → Scan codes** runs once per press and pauses live reading. It sends
 `19 02 AF` to the BMS `7E5`, IMCU `7E3` and CCU `7E4`, then `03`, `07` and `0A`
 on `7DF`.
 - Mask `AF` asks only for codes with at least one failure bit.
@@ -64,41 +80,49 @@ on `7DF`.
   code not tested yet: 54 from the BMS and 265 from the IMCU on 2026-12-16. The
   ELM327 cannot hold that much (`BUFFER FULL`), so both looked unreadable.
 - Codes are shown in two groups (from 0.5.1). Neither says how serious a fault is.
-  - **Recent · ควรตรวจสอบ:** failing now, failed in this or the previous cycle, or
+  - **Recent:** failing now, failed in this or the previous cycle, or
     asking for the warning lamp (any bit of `87`).
-  - **History · ประวัติ:** only "confirmed" (`08`) or "failed since last clear" (`20`).
+  - **History:** only "confirmed" (`08`) or "failed since last clear" (`20`).
     It does not mean the fault was repaired.
 - **Exist** answers "is it there now?": `Yes` = the latest test failed (bit `01`),
   `Unknown` = not tested in this cycle (bit `40`), otherwise `No`.
+- From 0.6.0 each known code shows a meaning, looked up by **ECU and code**. It
+  comes from SAIC's MG4 manual, not from a MAXUS 9 manual (note 17).
+- **Stored data** reads what the ECU stored with one code: `19 04 <code> FF` and
+  `19 06 <code> FF`. The layout is undocumented, so the bytes are shown and saved
+  without decoding. It is not known yet whether this car answers.
 - `03`, `07` and `0A` get no answer on this car. That is normal here.
 - Should an ECU ignore the mask, its untested codes are listed apart as
-  **ยังทดสอบไม่เสร็จ · ไม่ใช่ปัญหา** (status `50` or `40`).
+  **Not tested yet** (status `50` or `40`).
 - After a reply that is cut short the scan waits 3 s, because the ECU may still
   be sending and would spoil the next reply.
-- An ECU that does not answer shows **ไม่สามารถติดต่อได้**. The summary then says
+- An ECU that does not answer shows **no answer**. The summary then says
   that nothing can be concluded about it.
 - The scan uses fixed, longest timing (`ATAT0`, `ATST FF`), because the live
   settings may give up too early.
-- **คำตอบดิบ** shows the raw replies. The last 50 scans are kept in the app's
+- **Raw replies** shows the raw replies. The last 50 scans are kept in the app's
   private storage.
 
 ## Diag: clearing trouble codes
 **This erases data in the car and cannot be undone.** It is not a repair: a code
 whose cause remains will come back. Photograph the codes first.
 
-- **ล้างรหัสนี้** sends `14 <3 code bytes>` to the ECU that reported the code.
-- **ล้างทั้งหมด** sends `14 FF FF FF` to each ECU that recorded a problem, one at a
+- **Clear this code** sends `14 <3 code bytes>` to the ECU that reported the code.
+- **Clear all codes** sends `14 FF FF FF` to each ECU that recorded a problem, one at a
   time. It also removes that ECU's "not tested yet" codes.
 
 ### The exception to the allowlist
 `Elm327.clear()` is the only way to send `14`. It takes a `ClearPermit`, not text:
 
+0. The car must identify itself as a MAXUS 9 (from 0.6.0). The motor controller's
+   software name, DID `F194`, has to contain `MIFA`. The app is public, and the
+   same request on another model would be untested.
 1. A permit needs a complete scan of that ECU, at most 5 minutes old, on the
    same connection. A single code must be in that scan and record a problem.
 2. It works once and expires after 30 seconds.
 3. Motor speed (`B402`) is read just before each send and must be within
    ±5 rpm, because the parked car was seen at -1. No answer means nothing is sent. Gear and road speed cannot be read on this car, so the
-   user also ticks "รถจอดสนิท เกียร์ P" and holds the button for 2 seconds.
+   user also ticks "The car is parked, gear P" and holds the button for 2 seconds.
 4. The codes are saved to `filesDir/clear` first. If saving fails, nothing is sent.
 5. The header is set again right before the write, so an adapter that reset
    itself cannot broadcast it. `04` and `7DF` are never used.
@@ -107,12 +131,12 @@ whose cause remains will come back. Photograph the codes first.
 7. A refusal is shown and left alone: no session change (`10`), no security
    access (`27`), and no switch from one code to all codes.
 
-The app then scans again. **หายแล้ว** means the new scan no longer records the
+The app then scans again. **gone** means the new scan no longer records the
 problem. The ECU's "yes" (`54`) alone is not enough.
 
 ### First test at the car
 Gear P, READY, ESP32 off. Stop at the first step that fails.
-1. Try the whole flow in **ตัวอย่าง** mode to check the buttons on the box.
+1. Try the whole flow in **Demo** mode to check the buttons on the box.
 2. Check the live values (H10), then scan and compare with 2026-11-27 (H9).
 3. Clear **one** historical code: `P1FC1-03` or `U1563-16`.
 4. Switch the car off and on, scan again, and look for new warnings on the dash.
@@ -120,8 +144,8 @@ Gear P, READY, ESP32 off. Stop at the first step that fails.
 
 ## Updates inside the app
 From 0.4.0 the app checks this repo's GitHub releases when it opens, at most once
-every 6 hours, or with **การเชื่อมต่อ → ตรวจหารุ่นใหม่**. Nothing is downloaded or
-installed until **อัปเดตเป็น …** is pressed. Scanning and clearing are locked
+every 6 hours, or with **Connection → Check for updates**. Nothing is downloaded or
+installed until **Update to …** is pressed. Scanning and clearing are locked
 while an update runs, and an update cannot start during a scan or a clear.
 
 - It accepts only a higher `app-vX.Y.Z` with an asset named `maxus9-dash-X.Y.Z.apk`
@@ -131,6 +155,15 @@ while an update runs, and an update cannot start during a scan or a clear.
   Android 12 and later may skip the dialog for later updates. The box decides.
 - The app closes when it is replaced. Open it again by hand.
 - No car data is sent. GitHub sees the box's IP address, as with a browser.
+- **Counting (from 0.6.0).** Once a day the app downloads the small file `checkin.txt`
+  from the release `app-checkin`. GitHub counts downloads, so the daily increase is
+  about the number of devices in use. No ID, version or car data is sent. The switch
+  is on the Connection page. It counts devices per day. It cannot tell how many
+  different people use the app in a month. Never upload `checkin.txt` again: the
+  count would start from zero.
+- `tools/app_stats.py` prints the numbers. The workflow `app-stats.yml` saves them
+  daily to the `stats` branch, which feeds the README badges. GitHub pauses
+  scheduled workflows after 60 days without activity in the repo.
 - GitHub allows 60 checks per hour per IP address. On a shared mobile IP the app
   may say the limit is reached. Try later, or use the browser.
 

@@ -90,7 +90,7 @@ class DtcReader(private val elm: Elm327) {
         // yet (IMCU: 265), far more than the adapter can hold.
         val req = "19 02 %02X".format(Dtc.FAILURE_BITS)
         val text = elm.request(ecu, req, TIMEOUT)
-        val rx = "%03X".format(ecu.toInt(16) + 8)
+        val rx = Uds.replyId(ecu)
         val m = Uds.collect(text.orEmpty()).firstOrNull {
             it.id == rx && (it.data[0] == 0x59 || (it.data[0] == 0x7F && it.data.getOrNull(1) == 0x19))
         }
@@ -143,7 +143,7 @@ class DtcReader(private val elm: Elm327) {
     companion object {
         private const val TIMEOUT = 8_000L
         private const val DRAIN = 3_000L
-        val ECUS = listOf("แบตเตอรี่ (BMS)" to "7E5", "มอเตอร์ (IMCU)" to "7E3", "ควบคุมกลาง (CCU)" to "7E4")
-        val OBD = listOf("OBD รหัสที่บันทึกไว้" to 0x03, "OBD รหัสที่รอยืนยัน" to 0x07, "OBD รหัสถาวร" to 0x0A)
+        val ECUS = listOf("Battery (BMS)" to "7E5", "Motor (IMCU)" to "7E3", "Charger and DC-DC (CCU)" to "7E4")
+        val OBD = listOf("OBD stored codes" to 0x03, "OBD pending codes" to 0x07, "OBD permanent codes" to 0x0A)
     }
 }

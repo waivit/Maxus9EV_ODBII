@@ -49,7 +49,7 @@ class Elm327(
                 silent = 0
                 val text = sb.filter { it != '>' }
                     .map { if (it in ' '..'~') it else ' ' }.joinToString("").trim()
-                log("$cmd -> $text")
+                log("$cmd -> ${SafetyGate.scrubFrames(text)}")
                 return text
             }
             if (sb.length > 16384) break              // not an ELM327 reply
@@ -100,13 +100,17 @@ class Elm327(
     fun clear(permit: ClearPermit): ClearStep {
         // Always set the header again: an adapter that reset itself would
         // otherwise send this to every ECU.
-        if (!address(permit.ecu)) return DtcClearer.notSent(permit, "ELM327 ไม่รับที่อยู่ของระบบนี้")
+        if (!address(permit.ecu)) return DtcClearer.notSent(permit, "the ELM327 did not accept the address of this system")
         if (!permit.take(this)) {
             log("BLOCKED ${permit.request}")
-            return DtcClearer.notSent(permit, "คำยืนยันหมดอายุ หรือเชื่อมต่อใหม่หลังสแกน ให้สแกนใหม่")
+            return DtcClearer.notSent(permit, "the confirmation expired, or the app reconnected after the scan · scan again")
         }
         return DtcClearer.judge(permit, exchange(permit.request, 8000))
     }
+
+    /** Supply voltage the adapter measures at the OBD plug. Nothing goes to the car. */
+    fun supplyVolts(): Double? = command("ATRV")?.let { VOLTS.find(it)?.groupValues?.get(1)?.toDoubleOrNull() }
+        ?.takeIf { it in 5.0..20.0 }
 
     /** Service 22 read. Null unless the ECU answered this exact DID. */
     fun read22(hdr: String, did: String): IntArray? {
@@ -116,4 +120,6 @@ class Elm327(
         SafetyGate.scrubVin(r.data)
         return r.data
     }
+
+    private companion object { val VOLTS = Regex("(\\d{1,2}\\.\\d)") }
 }

@@ -1,7 +1,8 @@
 package app.maxus9.dash.core
 
 /**
- * Read-only allowlist, ported from firmware/poc6_report/main/safety.c.
+ * Read-only allowlist, ported from firmware/poc6_report/main/safety.c. One
+ * addition: 19 04 and 19 06 read what an ECU stored with one given code.
  * Fail-closed: anything not listed is refused. Every command to the adapter
  * passes [allowed] inside [Elm327.command]. Policy: docs/inspection-safety.md.
  */
@@ -53,6 +54,7 @@ object SafetyGate {
         return when (b[0]) {
             0x03, 0x07, 0x0A -> b.size == 1                       // OBD DTC reads
             0x19 -> (b.size == 3 && (b[1] == 0x01 || b[1] == 0x02)) ||
+                (b.size == 6 && (b[1] == 0x04 || b[1] == 0x06)) ||
                 (b.size == 2 && b[1] == 0x0A)                     // UDS DTC reads
             0x01 -> b.size >= 2                                   // OBD current data
             0x09 -> b.size >= 2 && b[1] != 0x02                   // never the VIN
@@ -66,6 +68,32 @@ object SafetyGate {
         val c = v.toChar()
         return c in '0'..'9' || (c in 'A'..'Z' && c != 'I' && c != 'O' && c != 'Q')
     }
+
+    /**
+     * The same for raw 11-bit frames ("7EC10145904..."), where a VIN is cut into
+     * pieces by the frame headers. Works on incomplete replies too.
+     */
+    fun scrubFrames(text: String): String {
+        val at = mutableListOf<Int>()               // text position of every payload byte
+        for (m in HEX.findAll(text)) {
+            // Several frames may be stuck together: walk them like Uds.collect does.
+            var pos = m.range.first
+            while (m.range.last + 1 - pos >= 7) {
+                val long = text[pos + 3] != '0'
+                val end = minOf(m.range.last + 1, pos + 3 + if (long) 16 else 2 + 2 * text[pos + 4].digitToInt(16))
+                for (i in pos + (if (text[pos + 3] == '1') 7 else 5) until end - 1 step 2) at += i
+                pos = maxOf(end, pos + 5)
+            }
+        }
+        val before = IntArray(at.size) { text.substring(at[it], at[it] + 2).toInt(16) }
+        val after = before.copyOf()
+        if (scrubVin(after) == 0) return text
+        val out = StringBuilder(text)
+        for (i in at.indices) if (after[i] != before[i]) { out.setCharAt(at[i], '*'); out.setCharAt(at[i] + 1, '*') }
+        return out.toString()
+    }
+
+    private val HEX = Regex("\\b[0-9A-F]{7,}\\b")
 
     /** Masks any run of 17+ VIN-alphabet bytes in place. Returns bytes masked. */
     fun scrubVin(d: IntArray): Int {

@@ -1,0 +1,39 @@
+# Writes the app's download and daily-use numbers to the "stats" branch once a
+# day. What is counted, and what is not: tools/app_stats.py.
+name: app-stats
+
+on:
+  schedule:
+    - cron: "17 0 * * *"      # 00:17 UTC, just after the app's counting day ends
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: app-stats
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Open the stats branch, or start it empty
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git fetch --depth=1 origin stats; then
+            git worktree add -b stats ../stats FETCH_HEAD
+          else
+            git worktree add --detach ../stats
+            git -C ../stats switch --orphan stats
+          fi
+      - name: Collect
+        run: python3 tools/app_stats.py ../stats
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Save
+        run: |
+          cd ../stats
+          git add -A
+          git diff --cached --quiet || git commit -m "App statistics $(date -u +%F)"
+          git push origin stats

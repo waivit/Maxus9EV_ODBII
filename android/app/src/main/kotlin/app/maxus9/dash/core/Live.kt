@@ -22,13 +22,25 @@ enum class Pid(
     TORQUE("7E3", "B401", 2, 1.0, -32767.0, -5000.0, 5000.0),     // unit unknown
     MOTOR_TEMP("7E3", "B405", 1, 1.0, -40.0, -39.0, 200.0),
     REGEN("7E3", "B480", 1, 1.0, 0.0, 0.0, 2.0),                  // 0 Low, 1 Medium, 2 High (H3)
-    ODOMETER("7E3", "E101", 3, 1.0, 0.0, 0.0, 2_000_000.0);
+    ODOMETER("7E3", "E101", 3, 1.0, 0.0, 0.0, 2_000_000.0),
+
+    // Test board. From SAIC's MG4 live-data list, unconfirmed here (H13-H15, note 18).
+    DCDC_V("7E4", "B021", 2, 0.125, 0.0, 0.0, 31.875),
+    DCDC_A("7E4", "B022", 2, 1.0, 0.0, 0.0, 255.0),
+    DCDC_W("7E4", "B023", 2, 1.0, 0.0, 0.0, 4095.0),
+    DCDC_LOAD("7E4", "B025", 2, 0.25, 0.0, 0.0, 127.75),
+    DCDC_TEMP("7E4", "B026", 2, 1.0, -40.0, -40.0, 213.0),
+    DCDC_FLAGS("7E4", "B019", 4, 1.0, 0.0, 0.0, 4294967295.0),
+    IMCU_12V("7E3", "B024", 1, 0.1, 0.0, 5.0, 20.0),
+    INSULATION("7E5", "B045", 2, 0.5, 0.0, 0.0, 8191.5),
+    /** Measured by the adapter itself (ATRV), not read from an ECU. */
+    OBD_12V("", "", 0, 1.0, 0.0, 5.0, 20.0);
 
     /** Null when the reply is short or outside the physical range. */
     fun decode(d: IntArray): Double? {
         if (d.size < bytes) return null
-        var raw = 0
-        for (i in 0 until bytes) raw = (raw shl 8) or d[i]
+        var raw = 0L
+        for (i in 0 until bytes) raw = (raw shl 8) or d[i].toLong()
         return (raw * scale + offset).takeIf { it in min..max }
     }
 }
@@ -53,7 +65,25 @@ class Module(val v1: Double, val v2: Double, val t1: Double, val t2: Double) {
 }
 
 /** What the screen shows, so only that is read. [IDLE] just proves the link is alive. */
-enum class Board { MAIN, BATTERY, DRIVE, IDLE }
+enum class Board { MAIN, BATTERY, DRIVE, TEST, IDLE }
+
+/** Lowest and highest of every 12 V reading, with clock times. Thread-safe. */
+class Extremes(private val wall: () -> Long = System::currentTimeMillis) {
+    class Range(val low: Double, val lowAt: Long, val high: Double, val highAt: Long)
+    private val ranges = HashMap<Pid, Range>()
+
+    @Synchronized fun add(p: Pid, v: Double) {
+        if (p !in WATCHED) return
+        val t = wall()
+        val r = ranges[p] ?: Range(v, t, v, t)
+        ranges[p] = Range(minOf(v, r.low), if (v < r.low) t else r.lowAt, maxOf(v, r.high), if (v > r.high) t else r.highAt)
+    }
+
+    @Synchronized operator fun get(p: Pid): Range? = ranges[p]
+    @Synchronized fun reset() = ranges.clear()
+
+    companion object { val WATCHED = listOf(Pid.DCDC_V, Pid.IMCU_12V, Pid.OBD_12V) }
+}
 
 /** [extra] is the byte after the value: the cell number for CELL_MAX / CELL_MIN. */
 class Reading(val value: Double, val at: Long, val extra: Int?)
@@ -90,8 +120,19 @@ class Snapshot(
         ?.let { (it.first - it.second) * 1000 }?.takeIf { it >= -0.5 }
     val temps get() = pair(Pid.TEMP_LO, Pid.TEMP_HI)
 
+    /** 12 V lost between the DC/DC and the IMCU: wiring and terminals. */
+    val wiringDrop get() = pair(Pid.DCDC_V, Pid.IMCU_12V)?.let { it.first - it.second }
+
+    /** False when volts x amps does not give the reported watts: then H13 is wrong. */
+    val dcdcAddsUp: Boolean? get() {
+        val (v, a) = pair(Pid.DCDC_V, Pid.DCDC_A) ?: return null
+        val w = pair(Pid.DCDC_W, Pid.DCDC_V)?.first ?: return null
+        return kotlin.math.abs(v * a - w) <= maxOf(60.0, 0.15 * w)
+    }
+
     companion object {
-        val FAST = setOf(Pid.CURRENT, Pid.PACK_V, Pid.MOTOR_RPM, Pid.TORQUE)
+        val FAST = setOf(Pid.CURRENT, Pid.PACK_V, Pid.MOTOR_RPM, Pid.TORQUE,
+            Pid.DCDC_V, Pid.DCDC_A, Pid.DCDC_W, Pid.IMCU_12V, Pid.OBD_12V)
         const val FAST_AGE = 5_000L
         const val SLOW_AGE = 30_000L
         const val PAIR_GAP = 1_000L
@@ -99,7 +140,10 @@ class Snapshot(
 }
 
 /** Reads the fast values of one board every cycle and its slow ones in rotation. */
-class LiveReader(private val elm: Elm327, private val clock: () -> Long) {
+class LiveReader(
+    private val elm: Elm327, private val clock: () -> Long,
+    private val sink: (Pid, Double) -> Unit = { _, _ -> },
+) {
     private val values = HashMap<Pid, Reading>()
     private val modules = HashMap<Int, Pair<Module, Long>>()
     private var turn = 0
@@ -109,18 +153,31 @@ class LiveReader(private val elm: Elm327, private val clock: () -> Long) {
     fun cycle(board: Board = Board.MAIN): Int {
         val slow = SLOW[board]?.let { it[turn++ % it.size] }.orEmpty()
         // One header switch per ECU per cycle: all BMS reads, then the IMCU.
-        val plan = (ALWAYS.getValue(board) + slow).sortedByDescending { it.ecu }
+        val plan = (slow + ALWAYS.getValue(board)).sortedByDescending { it.ecu }
         var ok = 0
+        var ecu = ""
         for (p in plan) {
+            // Often, because a short 12 V dip is what the test board is for, and
+            // this one works while the car is silent.
+            if (board == Board.TEST && p.ecu != ecu) readSupply()
+            ecu = p.ecu
             val d = elm.read22(p.ecu, p.did) ?: continue
-            values[p] = Reading(p.decode(d) ?: continue, clock(), d.getOrNull(p.bytes))
+            store(p, p.decode(d) ?: continue, d.getOrNull(p.bytes))
             ok++
         }
+        if (board == Board.TEST) readSupply()
         if (board == Board.BATTERY) repeat(MODULES_PER_CYCLE) {
             val i = nextModule++ % Module.DIDS.size
             elm.read22("7E5", Module.DIDS[i])?.let(Module::decode)?.let { modules[i] = it to clock(); ok++ }
         }
         return ok
+    }
+
+    private fun readSupply() { elm.supplyVolts()?.let { store(Pid.OBD_12V, it, null) } }
+
+    private fun store(p: Pid, v: Double, extra: Int?) {
+        values[p] = Reading(v, clock(), extra)
+        sink(p, v)
     }
 
     fun snapshot() = Snapshot(HashMap(values), HashMap(modules), clock)
@@ -131,6 +188,8 @@ class LiveReader(private val elm: Elm327, private val clock: () -> Long) {
             Board.MAIN to listOf(Pid.CURRENT, Pid.PACK_V, Pid.MOTOR_RPM),
             Board.BATTERY to listOf(Pid.CELL_MAX, Pid.CELL_MIN),
             Board.DRIVE to listOf(Pid.CURRENT, Pid.PACK_V, Pid.MOTOR_RPM, Pid.TORQUE),
+            // Volts last on the CCU, then the IMCU: the two that are compared.
+            Board.TEST to listOf(Pid.DCDC_A, Pid.DCDC_W, Pid.DCDC_V, Pid.IMCU_12V),
             Board.IDLE to listOf(Pid.PACK_V),
         )
         val SLOW = mapOf(
@@ -140,6 +199,7 @@ class LiveReader(private val elm: Elm327, private val clock: () -> Long) {
                 listOf(Pid.TEMP_LO, Pid.TEMP_HI),
                 listOf(Pid.SOH),
             ),
+            Board.TEST to listOf(listOf(Pid.DCDC_LOAD, Pid.DCDC_TEMP), listOf(Pid.DCDC_FLAGS), listOf(Pid.INSULATION)),
             Board.DRIVE to listOf(listOf(Pid.REGEN), listOf(Pid.MOTOR_TEMP), listOf(Pid.ODOMETER)),
         )
     }

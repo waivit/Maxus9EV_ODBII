@@ -15,6 +15,9 @@ object Uds {
         val done get() = !dead && data.size >= total
     }
 
+    /** The three ECUs this app talks to answer on request id + 8. */
+    fun replyId(ecu: String) = "%03X".format(ecu.toInt(16) + 8)
+
     private fun isHex(c: Char) = c in '0'..'9' || c in 'A'..'F' || c in 'a'..'f'
 
     private fun bytes(s: String, max: Int): List<Int> =

@@ -38,10 +38,13 @@ import app.maxus9.dash.core.ClearResult
 import app.maxus9.dash.core.ClearStep
 import app.maxus9.dash.core.Dtc
 import app.maxus9.dash.core.DtcClearer
+import app.maxus9.dash.core.DtcInfo
 import app.maxus9.dash.core.DtcReply
 import app.maxus9.dash.core.DtcScan
 import app.maxus9.dash.core.Exist
+import app.maxus9.dash.core.Extremes
 import app.maxus9.dash.core.Fate
+import app.maxus9.dash.core.FreezeReply
 import app.maxus9.dash.core.Module
 import app.maxus9.dash.core.Pid
 import app.maxus9.dash.core.Snapshot
@@ -84,6 +87,13 @@ class MainActivity : Activity() {
     private var clearing: Target? = null
     private var clearFile: File? = null
     private var cleared: Pair<Target, ClearReport>? = null
+    private var freezing: Pair<DtcReply, Dtc>? = null
+    private var frozen: Pair<Dtc, List<FreezeReply>>? = null
+    private lateinit var recorder: Recorder
+    private lateinit var checkIn: CheckIn
+    private var recordLine: TextView? = null
+    private var recordNote = ""
+    private val busy get() = scanning || clearing != null || freezing != null
     private var snapshot: Snapshot? = null
     private var statusText = ""
     private var statusColor = MUTED
@@ -110,10 +120,12 @@ class MainActivity : Activity() {
         super.onCreate(state)
         reading = prefs.getBoolean("reading", true)
         board = prefs.getInt("board", 0).coerceIn(BOARDS.indices)
-        session = ObdSession(::onPhase, ::onSnapshot, ::onScanStep, ::onScanDone, ::onClearDone) { line ->
+        session = ObdSession(::onPhase, ::onSnapshot, ::onScanStep, ::onScanDone, ::onClearDone, ::onFreezeDone) { line ->
             runOnUiThread { addLog(line) }
         }
         updater = Updater(applicationContext, ::addLog, ::onUpdate)
+        recorder = Recorder(applicationContext, ::addLog)
+        checkIn = CheckIn(prefs) { line -> runOnUiThread { addLog(line) } }
         build()
         if (!hasPermission()) requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 1)
     }
@@ -125,6 +137,7 @@ class MainActivity : Activity() {
         connect()
         window.decorView.postDelayed(ticker, 1000)
         updater.checkIfDue()
+        checkIn.runIfDue()
     }
 
     override fun onResume() { super.onResume(); updater.onResume() }
@@ -135,6 +148,7 @@ class MainActivity : Activity() {
         window.decorView.removeCallbacks(ticker)
         session.stop()
         unregisterReceiver(btState)
+        stopRecording()
         abandonScan()
         snapshot = null
         showValues()
@@ -165,19 +179,19 @@ class MainActivity : Activity() {
         val keepOn = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         if (demo || reading) window.addFlags(keepOn) else window.clearFlags(keepOn)
         if (demo) { session.start(null); return }
-        if (!reading) { setStatus("หยุดอ่านอยู่ · ELM327 ว่างให้ app อื่นใช้ได้", MUTED); return }
+        if (!reading) { setStatus("Stopped · the ELM327 is free for other apps", MUTED); return }
         val bt = adapter
         when {
-            bt == null -> setStatus("กล่องนี้ไม่มี Bluetooth ให้ app ใช้", RED)
-            !hasPermission() -> setStatus("ยังไม่ได้อนุญาต Bluetooth · เปิดหน้า การเชื่อมต่อ", RED)
-            !bt.isEnabled -> setStatus("Bluetooth ปิดอยู่ · เปิดใน Settings ของกล่อง", RED)
+            bt == null -> setStatus("This device has no Bluetooth the app can use", RED)
+            !hasPermission() -> setStatus("Bluetooth is not allowed yet · open Connection", RED)
+            !bt.isEnabled -> setStatus("Bluetooth is off · turn it on in the system settings", RED)
             else -> chosenDevice(bt)?.let(session::start)
-                ?: setStatus("ยังไม่ได้เลือก ELM327 · เปิดหน้า การเชื่อมต่อ", RED)
+                ?: setStatus("No ELM327 chosen · open Connection", RED)
         }
     }
 
     private fun setReading(on: Boolean) {
-        if (scanning || clearing != null) return
+        if (busy) return
         reading = on
         prefs.edit().putBoolean("reading", on).apply()
         connect()
@@ -194,13 +208,13 @@ class MainActivity : Activity() {
     }
 
     private fun onPhase(p: Phase, seconds: Int) = when (p) {
-        Phase.LIVE -> if (demo) setStatus("ตัวอย่าง · ไม่ใช่ค่าจากรถ", AMBER) else setStatus("กำลังอ่านค่าจากรถ", GREEN)
-        Phase.CONNECTING -> setStatus("กำลังเชื่อมต่อ ELM327…", AMBER)
-        Phase.WAITING -> setStatus("เชื่อมต่อไม่ได้ · ลองใหม่ใน $seconds วิ", RED)
-        Phase.CAR_SILENT -> setStatus("ต่อ ELM327 ได้ แต่รถไม่ตอบ · เปิดรถให้เป็น READY", AMBER)
+        Phase.LIVE -> if (demo) setStatus("Demo · not values from a car", AMBER) else setStatus("Reading from the car", GREEN)
+        Phase.CONNECTING -> setStatus("Connecting to the ELM327…", AMBER)
+        Phase.WAITING -> setStatus("Cannot connect · trying again in $seconds s", RED)
+        Phase.CAR_SILENT -> setStatus("ELM327 connected, but the car is silent · switch the car to READY", AMBER)
     }.also { if (p == Phase.WAITING) { snapshot = null; showValues() } }
 
-    private fun onSnapshot(s: Snapshot) { snapshot = s; showValues() }
+    private fun onSnapshot(s: Snapshot) { snapshot = s; record(s); showValues() }
 
     // ---------------------------- app update ----------------------------
 
@@ -213,16 +227,16 @@ class MainActivity : Activity() {
 
     private fun updateText() = when (updater.state) {
         Update.IDLE -> updater.problem
-        Update.CHECKING -> "กำลังตรวจหารุ่นใหม่…"
-        Update.CURRENT -> "เป็นรุ่นล่าสุดแล้ว"
-        Update.AVAILABLE -> "มีรุ่นใหม่ ${updater.release?.version}" +
+        Update.CHECKING -> "Checking for updates…"
+        Update.CURRENT -> "This is the latest version"
+        Update.AVAILABLE -> "Version ${updater.release?.version} is available" +
             updater.problem.let { if (it.isEmpty()) "" else " · $it" }
-        Update.DOWNLOADING -> "กำลังโหลด ${updater.percent}%"
-        Update.INSTALLING -> "กำลังติดตั้ง · app จะปิดเอง แล้วเปิดใหม่ได้เลย"
+        Update.DOWNLOADING -> "Downloading ${updater.percent}%"
+        Update.INSTALLING -> "Installing · the app closes by itself, then open it again"
     }
 
     private fun startUpdate() {
-        if (scanning || clearing != null) return
+        if (busy) return
         if (packageManager.canRequestPackageInstalls()) { updater.install(); return }
         val uri = Uri.parse("package:$packageName")
         try {
@@ -236,28 +250,30 @@ class MainActivity : Activity() {
     // ---------------------------- trouble codes ----------------------------
 
     private fun startScan() {
-        if (scanning || clearing != null || updater.busy) return
+        if (busy || updater.busy) return
         scan = null
+        frozen = null
         cleared = null
         showRaw = false
         scanning = session.scan()
-        scanNote = if (scanning) "กำลังเริ่มสแกน…"
-            else if (!reading && !demo) "หยุดอ่านอยู่ · กด เริ่มอ่าน ก่อนสแกน"
-            else "ยังไม่ได้ต่อ ELM327 จึงสแกนไม่ได้"
+        scanNote = if (scanning) "Starting the scan…"
+            else if (!reading && !demo) "Stopped · press Start before scanning"
+            else "Cannot scan: the ELM327 is not connected"
         build()
     }
 
     private fun abandonScan() {
-        if (!scanning && clearing == null && target == null) return
+        if (!busy && target == null) return
         target = null
+        if (freezing != null) { onFreezeDone(null); return }
         if (clearing != null) { onClearDone(null); return }
-        if (scanning) scanNote = "การสแกนถูกยกเลิก · กดสแกนใหม่"
+        if (scanning) scanNote = "Scan cancelled · scan again"
         scanning = false
         if (page == Page.DIAG) build()
     }
 
     private fun onScanStep(name: String) {
-        scanNote = "กำลังอ่าน $name…"
+        scanNote = "Reading $name…"
         scanStep?.text = scanNote
     }
 
@@ -267,10 +283,10 @@ class MainActivity : Activity() {
         scan = result
         val now = Date()
         scanNote = when {
-            result == null -> "การเชื่อมต่อหลุดระหว่างสแกน · กดสแกนใหม่"
-            demo -> "ตัวอย่าง · ไม่ใช่ผลจากรถ"
-            else -> "สแกนเมื่อ " + stamp("HH:mm:ss", now) +
-                if (save(result, now)) " · บันทึกในเครื่องแล้ว" else " · บันทึกในเครื่องไม่สำเร็จ"
+            result == null -> "The connection dropped during the scan · scan again"
+            demo -> "Demo · not a result from a car"
+            else -> "Scanned at " + stamp("HH:mm:ss", now) +
+                if (save(result, now)) " · saved on this device" else " · could not be saved"
         }
         if (page == Page.DIAG) build()
     }
@@ -297,17 +313,17 @@ class MainActivity : Activity() {
     /** Runs when the confirm button has been held long enough. */
     private fun startClear(t: Target) {
         val s = scan
-        if (target !== t || s == null || scanning || clearing != null || updater.busy) return
+        if (target !== t || s == null || busy || updater.busy) return
         target = null
         cleared = null
         val permits = if (t.all) t.ecus.map { ClearPermit.issue(s, it.ecu, null) }
             else t.codes.map { (r, c) -> ClearPermit.issue(s, r.ecu, c) }
         val ready = permits.filterNotNull()
         scanNote = when {
-            ready.isEmpty() || ready.size != permits.size -> "ไม่ได้ล้าง · ผลสแกนเก่าเกิน 5 นาที ให้สแกนใหม่"
-            !demo && !saveBeforeClear(s, ready) -> "ไม่ได้ล้าง · บันทึกรหัสเดิมลงเครื่องไม่สำเร็จ"
-            !session.clear(ready) -> "ไม่ได้ล้าง · ยังไม่ได้ต่อ ELM327"
-            else -> { clearing = t; "กำลังตรวจว่ารถจอดอยู่…" }
+            ready.isEmpty() || ready.size != permits.size -> "Not cleared · the scan is older than 5 minutes, scan again"
+            !demo && !saveBeforeClear(s, ready) -> "Not cleared · the old codes could not be saved first"
+            !session.clear(ready) -> "Not cleared · the ELM327 is not connected"
+            else -> { clearing = t; "Checking that this is a parked MAXUS 9…" }
         }
         build()
     }
@@ -349,18 +365,83 @@ class MainActivity : Activity() {
         clearing = null
         if (r == null) {
             scan = null
-            scanNote = "การล้างถูกขัดจังหวะ · ไม่ทราบผล ให้สแกนใหม่"
+            scanNote = "Clearing was interrupted · result unknown, scan again"
         } else {
             cleared = t to r
             scanNote = when {
-                demo -> "ตัวอย่าง · ไม่ใช่ผลจากรถ"
-                saveAfterClear(r) -> "บันทึกรหัสก่อนล้างและผลในเครื่องแล้ว"
-                else -> "บันทึกรหัสก่อนล้างแล้ว · บันทึกผลไม่สำเร็จ"
+                demo -> "Demo · not a result from a car"
+                saveAfterClear(r) -> "The codes before clearing and the result are saved on this device"
+                else -> "The codes before clearing are saved · the result could not be saved"
             }
             r.after?.let { scan = it }
         }
         clearFile = null
         if (page == Page.DIAG) build()
+    }
+
+    // ---------------------------- stored records ----------------------------
+
+    private fun startFreeze(r: DtcReply, c: Dtc) {
+        if (busy || updater.busy) return
+        frozen = null
+        scanNote = if (session.freeze(r.ecu, c)) { freezing = r to c; "Reading the stored data of ${c.code}…" }
+            else "Cannot read: the ELM327 is not connected"
+        build()
+    }
+
+    /** [l] null = the link was lost. */
+    private fun onFreezeDone(l: List<FreezeReply>?) {
+        val (r, c) = freezing ?: return
+        freezing = null
+        frozen = l?.let { c to it }
+        scanNote = when {
+            l == null -> "The connection dropped · try again"
+            demo -> "Demo · not a result from a car"
+            saveFreeze(r, c, l) -> "${c.code} read · saved on this device"
+            else -> "${c.code} read · could not be saved"
+        }
+        if (page == Page.DIAG) build()
+    }
+
+    private fun saveFreeze(r: DtcReply, c: Dtc, l: List<FreezeReply>): Boolean = try {
+        val now = Date()
+        val replies = JSONArray()
+        for (f in l) replies.put(JSONObject().put("request", f.request).put("answer", f.answer.name)
+            .put("nrc", f.nrc ?: JSONObject.NULL).put("raw", f.raw))
+        File(File(filesDir, "freeze").apply { mkdirs() }, stamp("yyyyMMdd-HHmmss", now) + ".json")
+            .writeText(JSONObject().put("time", now.time).put("ecu", r.ecu).put("code", c.code)
+                .put("status", c.status).put("replies", replies).toString(1))
+        true
+    } catch (e: IOException) {
+        addLog("save: ${e.message}")
+        false
+    }
+
+    // ---------------------------- recording ----------------------------
+
+    private fun toggleRecording() {
+        if (recorder.active) {
+            stopRecording()
+        } else {
+            val name = "12v-" + stamp("yyyyMMdd-HHmmss", Date()) + (if (demo) "-demo" else "") + ".csv"
+            val header = (listOf("time") + CSV.map { it.name } + "OBD_12V_lowest").joinToString(",")
+            recordNote = if (recorder.start(name, header)) "" else "This device does not let the app create the file"
+        }
+        build()
+    }
+
+    private fun stopRecording() {
+        if (!recorder.active) return
+        recorder.stop()
+        recordNote = "${recorder.rows} rows saved to ${recorder.place}"
+    }
+
+    private fun record(s: Snapshot) {
+        if (!recorder.active) return
+        val cells = CSV.map { p -> s[p]?.let { "%.3f".fmt(it) } ?: "" }
+        val low = session.extremes[Pid.OBD_12V]?.low?.let { "%.1f".fmt(it) } ?: ""
+        recorder.row((listOf(stamp("yyyy-MM-dd HH:mm:ss.SSS", Date())) + cells + low).joinToString(","))
+        if (!recorder.active) { recordNote = "Recording stopped: the file could not be written"; build() }
     }
 
     private fun stamp(pattern: String, at: Date) = SimpleDateFormat(pattern, Locale.US).format(at)
@@ -384,7 +465,9 @@ class MainActivity : Activity() {
         updateLine = null
         tiles.clear()
         moduleViews.clear()
+        recordLine = null
         session.board = if (page == Page.LIVE) BOARDS[board].first else Board.IDLE
+        if (session.board != Board.TEST) stopRecording()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.BLACK)
@@ -394,16 +477,19 @@ class MainActivity : Activity() {
         val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         status = TextView(this).apply { textSize = 18f; maxLines = 2 }
         bar.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
-        if (!demo) bar.addView(button(if (reading) "หยุดอ่าน" else "เริ่มอ่าน") { setReading(!reading) }
-            .apply { isEnabled = !scanning && clearing == null })
-        bar.addView(button(if (demo) "ปิดตัวอย่าง" else "ตัวอย่าง") {
+        if (!demo) bar.addView(button(if (reading) "Stop" else "Start") { setReading(!reading) }
+            .apply { isEnabled = !busy })
+        bar.addView(button(if (demo) "Exit demo" else "Demo") {
             demo = !demo
+            stopRecording()
             connect()
-            scan = null; cleared = null; scanNote = ""      // never mix made-up and real codes
+            // Never mix made-up and real results.
+            scan = null; cleared = null; frozen = null; scanNote = ""; recordNote = ""
+            session.extremes.reset()
             build()
         })
-        for ((p, label) in listOf(Page.LIVE to "ค่าสด", Page.DIAG to "Diag", 
-            Page.INFO to if (updater.state == Update.AVAILABLE) "การเชื่อมต่อ · มีรุ่นใหม่" else "การเชื่อมต่อ"))
+        for ((p, label) in listOf(Page.LIVE to "Live", Page.DIAG to "Diag", 
+            Page.INFO to if (updater.state == Update.AVAILABLE) "Connection · update" else "Connection"))
             bar.addView(button(label) { page = p; target = null; build() }.apply { isEnabled = p != page })
         root.addView(bar, LinearLayout.LayoutParams(-1, -2))
         val body = when (page) {
@@ -423,6 +509,7 @@ class MainActivity : Activity() {
         val body = when (BOARDS[board].first) {
             Board.BATTERY -> batteryView()
             Board.DRIVE -> grid(DRIVE_TILES)
+            Board.TEST -> testView()
             else -> grid(TILES)
         }
         col.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -467,7 +554,7 @@ class MainActivity : Activity() {
         for (key in listOf(T_CELL_MAX, T_CELL_MIN, T_SPREAD))
             top.addView(tile(key), LinearLayout.LayoutParams(0, -1, 1f).margin())
         col.addView(top, LinearLayout.LayoutParams(-1, 0, 1.6f))
-        col.line("ค่ารายโมดูล · ทดลอง ยังไม่ยืนยันสูตรกับรถคันนี้", AMBER, 14f)
+        col.line("Lowest / highest cell per module · formula not confirmed on the MAXUS 9 yet", AMBER, 14f)
         for (row in rows) {
             val line = LinearLayout(this)
             for (i in row) line.addView(TextView(this).apply {
@@ -481,6 +568,55 @@ class MainActivity : Activity() {
         }
         return col
     }
+
+    /** Live check of the 12 V findings: docs/findings/18-ccu-dcdc-and-other-ecus.md. */
+    private fun testView(): View {
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(grid(TEST_TILES), LinearLayout.LayoutParams(-1, 0, 1f))
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        recordLine = TextView(this).apply { textSize = 14f; maxLines = 2; setTextColor(MUTED) }
+        row.addView(recordLine, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(button("Reset lows") { session.extremes.reset(); recordNote = ""; showValues() })
+        row.addView(button(if (recorder.active) "Stop recording" else "Record CSV") { toggleRecording() }
+            .apply { isEnabled = recorder.active || demo || reading })
+        col.addView(row, LinearLayout.LayoutParams(-1, -2))
+        return col
+    }
+
+    private fun showTest(s: Snapshot?) {
+        val line = recordLine ?: return
+        for ((key, pid) in listOf(T_DCDC_V to Pid.DCDC_V, T_IMCU_V to Pid.IMCU_12V, T_OBD_V to Pid.OBD_12V)) {
+            val v = s?.get(pid)
+            set(key, v?.let { "%.1f V".fmt(it) }, if (v == null) MUTED else voltColor(v))
+            val low = session.extremes[pid]?.low
+            tiles[key]?.name?.run {
+                text = key + (low?.let { " · lowest %.1f".fmt(it) } ?: "")
+                setTextColor(if (low != null && low < LOW_V) RED else MUTED)
+            }
+        }
+        val wrong = s?.dcdcAddsUp == false
+        set(T_DCDC_A, s?.get(Pid.DCDC_A)?.let { "%.0f A".fmt(it) })
+        set(T_DCDC_W, s?.get(Pid.DCDC_W)?.let { "%,.0f W".fmt(it) }, if (wrong) AMBER else Color.WHITE)
+        tiles[T_DCDC_W]?.name?.text = T_DCDC_W + if (wrong) " · does not match V×A" else ""
+        set(T_DROP, s?.wiringDrop?.let { "%.1f V".fmt(it) })
+        val load = s?.get(Pid.DCDC_LOAD)
+        val temp = s?.get(Pid.DCDC_TEMP)
+        set(T_LOAD, if (load == null || temp == null) null else "%.0f %% · %.0f °C".fmt(load, temp))
+        val flags = s?.get(Pid.DCDC_FLAGS)?.toLong()
+        set(T_FLAGS, flags?.let { if (it == 0L) "none" else "%08X".fmt(it) }, if (flags == 0L) Color.WHITE else RED)
+        set(T_INSULATION, s?.get(Pid.INSULATION)?.let { "%,.0f kΩ".fmt(it) })
+        line.text = when {
+            recorder.active -> "Recording ${recorder.rows} rows · ${recorder.place}"
+            recordNote.isNotEmpty() -> recordNote
+            else -> "Unconfirmed values · time of each low: " + Extremes.WATCHED.zip(listOf("DC-DC", "IMCU", "OBD"))
+                .joinToString(" · ") { (p, n) ->
+                    n + " " + (session.extremes[p]?.let { stamp("HH:mm:ss", Date(it.lowAt)) } ?: "--")
+                }
+        }
+    }
+
+    /** Limits from SAIC's MG4 manuals: fault below 9 V or above 16 V, normal from 12 V. */
+    private fun voltColor(v: Double) = if (v < LOW_V || v > 16) RED else if (v < 12) AMBER else Color.WHITE
 
     private fun panel() = GradientDrawable().apply { setColor(PANEL); cornerRadius = dp(10).toFloat() }
 
@@ -511,8 +647,8 @@ class MainActivity : Activity() {
         set(T_POWER, kw?.let { "%.1f kW".fmt(abs(it)) }, if ((kw ?: 0.0) < -0.05) GREEN else Color.WHITE)
         tiles[T_POWER]?.name?.text = when {
             kw == null || abs(kw) < 0.05 -> T_POWER
-            kw > 0 -> "กำลังไฟ · จ่ายออก"
-            else -> "กำลังไฟ · ชาร์จเข้า"
+            kw > 0 -> "Power · out"
+            else -> "Power · charging"
         }
         set(T_SOC, s?.get(Pid.SOC)?.let { "%.1f %%".fmt(it) })
         set(T_RPM, s?.get(Pid.MOTOR_RPM)?.let { "%,.0f rpm".fmt(it) })
@@ -524,15 +660,16 @@ class MainActivity : Activity() {
         set(T_AUX, s?.get(Pid.AUX_12V)?.let { "%.0f V".fmt(it) })
         for ((key, pid) in listOf(T_CELL_MAX to Pid.CELL_MAX, T_CELL_MIN to Pid.CELL_MIN)) {
             set(key, s?.get(pid)?.let { "%.3f V".fmt(it) })
-            tiles[key]?.name?.text = key + (s?.cellNumber(pid)?.let { " · เซลล์ #$it" } ?: "")
+            tiles[key]?.name?.text = key + (s?.cellNumber(pid)?.let { " · cell #$it" } ?: "")
         }
         set(T_TORQUE, s?.get(Pid.TORQUE)?.let { "%.0f".fmt(it) })
         set(T_MOTOR_TEMP, s?.get(Pid.MOTOR_TEMP)?.let { "%.0f °C".fmt(it) })
         set(T_REGEN, s?.get(Pid.REGEN)?.let { listOf("Low", "Medium", "High")[it.toInt()] })
         set(T_ODO, s?.get(Pid.ODOMETER)?.let { "%,.0f km".fmt(it) })
+        showTest(s)
         for ((i, v) in moduleViews.withIndex()) {
             val m = s?.module(i)
-            v.text = "โมดูล ${i + 1}  " + (m?.let {
+            v.text = "Module ${i + 1}  " + (m?.let {
                 "%.3f / %.3f V\n%.1f / %.1f °C".fmt(it.v1, it.v2, it.t1, it.t2) } ?: "--")
             v.setTextColor(if (m == null) MUTED else Color.WHITE)
         }
@@ -554,8 +691,8 @@ class MainActivity : Activity() {
         if (t != null) {
             confirmView(col, t)
         } else {
-            col.line("อ่านรหัสปัญหา (DTC) เมื่อกดเท่านั้น · ใช้ตอนรถจอดอยู่ · รหัสจะถูกล้างเมื่อยืนยันเท่านั้น", MUTED)
-            col.addView(button("สแกน DTC") { startScan() }.apply { isEnabled = !scanning && clearing == null && !updater.busy },
+            col.line("Trouble codes are read only when you press Scan · use it while parked · nothing is cleared without your confirmation", MUTED)
+            col.addView(button("Scan codes") { startScan() }.apply { isEnabled = !busy && !updater.busy },
                 LinearLayout.LayoutParams(-2, -2))
             scanStep = col.line(scanNote, if (demo) AMBER else MUTED)
             cleared?.let { (asked, r) -> showCleared(col, asked, r) }
@@ -566,13 +703,16 @@ class MainActivity : Activity() {
 
     @SuppressLint("ClickableViewAccessibility")     // holding is the point: a tap must not clear
     private fun confirmView(col: LinearLayout, t: Target) {
-        col.line(if (t.all) "ล้างรหัสทั้งหมด" else "ล้างรหัสนี้", Color.WHITE, 24f)
-        if (demo) col.line("ตัวอย่าง · ไม่ส่งอะไรไปที่รถ", AMBER)
-        for ((r, c) in t.codes) col.line(row(r, c), AMBER, 18f)
-        if (t.all) col.line("จะลบทุกรหัสใน " + t.ecus.joinToString(", ") { it.name } +
-            " รวมรหัสที่ยังทดสอบไม่เสร็จ", AMBER)
-        col.line("การล้างไม่ใช่การซ่อม ถ้าปัญหายังอยู่ รหัสจะกลับมา\n" +
-            "ข้อมูลที่ศูนย์ใช้วินิจฉัยอาจหายและกู้คืนไม่ได้ ควรถ่ายรูปรหัสไว้ก่อน")
+        col.line(if (t.all) "Clear all codes" else "Clear this code", Color.WHITE, 24f)
+        if (demo) col.line("Demo · nothing is sent to a car", AMBER)
+        for ((r, c) in t.codes) {
+            col.line(row(r, c), AMBER, 18f)
+            DtcInfo.meaning(r.ecu, c.code)?.let { col.line(it, MUTED) }
+        }
+        if (t.all) col.line("This erases every code in " + t.ecus.joinToString(", ") { it.name } +
+            ", including codes not tested yet", AMBER)
+        col.line("Clearing is not a repair. If the fault is still there, the code comes back.\n" +
+            "It can erase data a workshop needs and cannot be undone. Photograph the codes first.")
         val hold = button(HOLD) {}.apply { isEnabled = false }
         val fire = Runnable { if (hold.isAttachedToWindow) startClear(t) }
         fun release() { hold.removeCallbacks(fire); hold.text = HOLD }
@@ -580,7 +720,7 @@ class MainActivity : Activity() {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     v.parent.requestDisallowInterceptTouchEvent(true)
-                    hold.text = "กดค้างไว้…"
+                    hold.text = "Keep holding…"
                     v.postDelayed(fire, 2000)
                 }
                 MotionEvent.ACTION_MOVE ->
@@ -590,70 +730,70 @@ class MainActivity : Activity() {
             true
         }
         col.addView(CheckBox(this).apply {
-            text = "รถจอดสนิท เกียร์ P"; textSize = 20f; setTextColor(Color.WHITE); minHeight = dp(52)
+            text = "The car is parked, gear P"; textSize = 20f; setTextColor(Color.WHITE); minHeight = dp(52)
             setOnCheckedChangeListener { _, on -> release(); hold.isEnabled = on }
         }, LinearLayout.LayoutParams(-2, -2))
         val row = LinearLayout(this)
         row.addView(hold, LinearLayout.LayoutParams(-2, -2))
-        row.addView(button("ยกเลิก") { target = null; build() }, LinearLayout.LayoutParams(-2, -2))
+        row.addView(button("Cancel") { target = null; build() }, LinearLayout.LayoutParams(-2, -2))
         col.addView(row)
     }
 
     private fun showCleared(col: LinearLayout, t: Target, r: ClearReport) {
-        col.line("ผลการล้าง", Color.WHITE, 22f)
+        col.line("Result of clearing", Color.WHITE, 22f)
         for ((reply, c) in t.codes) {
             val (text, color) = when (r.fate(reply.ecu, c)) {
-                Fate.GONE -> "หายแล้ว" to GREEN
-                Fate.STILL -> "ยังอยู่" to AMBER
-                Fate.UNKNOWN -> "ยังไม่ทราบผล" to AMBER
-                Fate.NOT_SENT -> "ไม่ได้ล้าง" to MUTED
+                Fate.GONE -> "gone" to GREEN
+                Fate.STILL -> "still there" to AMBER
+                Fate.UNKNOWN -> "result unknown" to AMBER
+                Fate.NOT_SENT -> "not cleared" to MUTED
             }
             col.line("${c.code}   $text · ${reply.name}", color, 18f)
         }
         for (s in r.steps) col.line("${s.ecu}: ${told(s)}", MUTED)
-        if (r.steps.size < t.ecus.size) col.line("หยุดก่อนครบทุกระบบ เพราะระบบก่อนหน้าไม่สำเร็จ", AMBER)
+        if (r.steps.size < t.ecus.size) col.line("Stopped before the remaining systems, because the previous one did not succeed", AMBER)
         if (showRaw) for (s in r.steps)
             col.line("${s.ecu} ${s.request} -> ${s.raw}", MUTED, 13f).typeface = Typeface.MONOSPACE
     }
 
     private fun told(s: ClearStep) = when (s.result) {
-        ClearResult.ACCEPTED -> "ระบบรับคำสั่งล้างแล้ว"
-        ClearResult.REFUSED -> "ระบบปฏิเสธ · ${DtcClearer.explain(s.nrc)}"
-        ClearResult.UNKNOWN -> "ส่งแล้ว แต่ไม่ได้คำตอบที่ชัดเจน"
-        ClearResult.NOT_SENT -> "ไม่ได้ส่งคำสั่ง · ${s.raw}"
+        ClearResult.ACCEPTED -> "accepted the request"
+        ClearResult.REFUSED -> "refused · ${DtcClearer.explain(s.nrc)}"
+        ClearResult.UNKNOWN -> "sent, but no clear answer came back"
+        ClearResult.NOT_SENT -> "nothing was sent · ${s.raw}"
     }
 
     private fun ask(t: Target) { target = t; build() }
 
     private fun showScan(col: LinearLayout, s: DtcScan) {
         if (!s.answered) {
-            col.line("ไม่สามารถติดต่อระบบใดได้ · เปิดรถให้เป็น READY แล้วสแกนใหม่", RED, 22f)
+            col.line("No system answered · switch the car to READY and scan again", RED, 22f)
         } else {
             val found = s.replies.flatMap { it.codes }.filter { it.isProblem }
             val recent = found.count { it.isRecent }
-            col.line((if (found.isEmpty()) "ไม่พบรหัสปัญหาในระบบที่อ่านได้"
-                else "Recent $recent รายการ · History ${found.size - recent} รายการ") +
-                (if (s.untested > 0) " · ยังทดสอบไม่เสร็จ ${s.untested} รหัส" else ""),
+            col.line((if (found.isEmpty()) "No fault codes in the systems that answered"
+                else "Recent: $recent · History: ${found.size - recent}") +
+                (if (s.untested > 0) " · not tested yet: ${s.untested}" else ""),
                 if (s.problems > 0) AMBER else Color.WHITE, 22f)
             if (s.unread.isNotEmpty())
-                col.line("อ่านไม่ได้: " + s.unread.joinToString(", ") { it.name } +
-                    " · จึงยังบอกไม่ได้ว่าระบบเหล่านี้มีปัญหาหรือไม่", AMBER)
+                col.line("Could not read: " + s.unread.joinToString(", ") { it.name } +
+                    " · so nothing can be said about these systems", AMBER)
         }
-        if (s.problems > 0) col.line("Exist = ตอนนี้ยังเป็นอยู่ไหม: Yes ตรวจล่าสุดไม่ผ่าน · No ตรวจล่าสุดผ่าน · " +
-            "Unknown รอบนี้ยังไม่ได้ตรวจ", MUTED)
-        section(col, "Recent · ควรตรวจสอบ", "กำลังเกิด หรือพบเมื่อไม่นานนี้ · ไม่ได้บอกความรุนแรง", s, AMBER) { it.isRecent }
-        section(col, "History · ประวัติ", "เคยเกิด แต่ไม่พบในช่วงล่าสุด · ไม่ได้แปลว่าซ่อมแล้ว", s, Color.WHITE) {
+        if (s.problems > 0) col.line("Exist = is the fault there now? Yes: the latest test failed · No: the latest test passed · " +
+            "Unknown: not tested since the car was started", MUTED)
+        section(col, "Recent", "Found now or recently, have it checked · does not say how serious it is", s, AMBER) { it.isRecent }
+        section(col, "History", "Found in the past, not recently · does not mean it was repaired", s, Color.WHITE) {
             it.isProblem && !it.isRecent
         }
         val all = s.clearable.flatMap { r -> r.codes.filter { it.isProblem }.map { r to it } }
         if (all.isNotEmpty()) col.addView(
-            button("ล้างทั้งหมดใน " + s.clearable.joinToString(", ") { it.name }) { ask(Target(all, true)) }
-                .apply { isEnabled = clearing == null }, LinearLayout.LayoutParams(-2, -2))
-        section(col, "ยังทดสอบไม่เสร็จ", "ไม่ใช่ปัญหา", s, MUTED) { !it.isProblem }
-        col.line("ผลการติดต่อ", Color.WHITE, 18f)
+            button("Clear all codes in " + s.clearable.joinToString(", ") { it.name }) { ask(Target(all, true)) }
+                .apply { isEnabled = !busy }, LinearLayout.LayoutParams(-2, -2))
+        section(col, "Not tested yet", "Not a fault", s, MUTED) { !it.isProblem }
+        col.line("Systems asked", Color.WHITE, 18f)
         for (r in s.replies) col.line("${r.name} (${r.ecu}): ${outcome(r)}", MUTED)
-        col.line("รหัสเหล่านี้ผู้ผลิตกำหนดเอง ยังไม่มีคำอธิบายทางการ ให้แจ้งรหัสกับศูนย์บริการ", MUTED)
-        col.addView(button(if (showRaw) "ซ่อนคำตอบดิบ" else "คำตอบดิบ") { showRaw = !showRaw; build() },
+        if (s.problems > 0) col.line(DtcInfo.SOURCE, MUTED)
+        col.addView(button(if (showRaw) "Hide raw replies" else "Raw replies") { showRaw = !showRaw; build() },
             LinearLayout.LayoutParams(-2, -2))
         if (showRaw) for (r in s.replies)
             col.line("${r.ecu} ${r.request} -> ${r.raw}", MUTED, 13f).typeface = Typeface.MONOSPACE
@@ -670,21 +810,43 @@ class MainActivity : Activity() {
         col.line(note, MUTED, 14f)
         for ((r, c) in rows) {
             col.line(row(r, c), if (c.exist == Exist.YES) RED else color, 18f)
-            if (c.isProblem && c.bytes != null && s.clearable.any { it === r })
-                col.addView(button("ล้างรหัสนี้") { ask(Target(listOf(r to c), false)) }
-                    .apply { isEnabled = clearing == null }, LinearLayout.LayoutParams(-2, -2))
+            if (!c.isProblem) continue
+            col.line(DtcInfo.meaning(r.ecu, c.code) ?: "No checked meaning yet, ask a workshop", MUTED)
+            if (c.bytes == null) continue
+            val buttons = LinearLayout(this)
+            buttons.addView(button("Stored data") { startFreeze(r, c) }.apply { isEnabled = !busy && !updater.busy })
+            if (s.clearable.any { it === r })
+                buttons.addView(button("Clear this code") { ask(Target(listOf(r to c), false)) }.apply { isEnabled = !busy })
+            col.addView(buttons)
+            frozen?.let { (of, replies) -> if (of === c) showFreeze(col, replies) }
+        }
+    }
+
+    /** The layout is undocumented, so the bytes are shown as they are. */
+    private fun showFreeze(col: LinearLayout, l: List<FreezeReply>) {
+        for (f in l) {
+            val what = if (f.request.startsWith("19 04")) "Snapshot" else "Extended data"
+            col.line("$what: " + when (f.answer) {
+                Answer.OK -> if (f.data.isEmpty()) "the car stored nothing" else "${f.data.size} bytes, not decoded yet"
+                Answer.REFUSED -> "not supported or refused (NRC %02X)".fmt(f.nrc ?: 0)
+                Answer.INCOMPLETE -> "incomplete reply"
+                Answer.TOO_LONG -> "longer than the ELM327 can hold"
+                Answer.NONE -> "the car does not answer this kind of request"
+            }, AMBER)
+            val bytes = if (f.answer == Answer.OK) f.data.joinToString(" ") { "%02X".fmt(it) } else f.raw
+            col.line("${f.request} -> $bytes", MUTED, 13f).typeface = Typeface.MONOSPACE
         }
     }
 
     private fun outcome(r: DtcReply) = when (r.answer) {
-        Answer.OK -> if (r.codes.isEmpty()) "ตอบ · ไม่มีรหัสปัญหา" else "ตอบ · ${r.codes.size} รหัส"
-        Answer.REFUSED -> "ไม่รองรับหรือปฏิเสธคำขอ (NRC %02X)".fmt(r.nrc ?: 0)
-        Answer.INCOMPLETE -> "ตอบไม่ครบ${count(r)} · ลองสแกนใหม่"
-        Answer.TOO_LONG -> "รายการยาวเกินที่ ELM327 รับได้${count(r)}"
-        Answer.NONE -> if (r.ecu == DtcScan.FUNCTIONAL) "รถไม่ตอบคำขอแบบนี้" else "ไม่สามารถติดต่อได้"
+        Answer.OK -> if (r.codes.isEmpty()) "answered · no fault codes" else "answered · ${r.codes.size} codes"
+        Answer.REFUSED -> "not supported or refused (NRC %02X)".fmt(r.nrc ?: 0)
+        Answer.INCOMPLETE -> "incomplete reply${count(r)} · scan again"
+        Answer.TOO_LONG -> "the list is longer than the ELM327 can hold${count(r)}"
+        Answer.NONE -> if (r.ecu == DtcScan.FUNCTIONAL) "the car does not answer this kind of request" else "no answer"
     }
 
-    private fun count(r: DtcReply) = r.announced?.let { " (รถแจ้งว่ามี $it รหัส)" }.orEmpty()
+    private fun count(r: DtcReply) = r.announced?.let { " (the car announced $it codes)" }.orEmpty()
 
     @SuppressLint("MissingPermission")
     private fun infoView(): View {
@@ -694,37 +856,44 @@ class MainActivity : Activity() {
         val m = resources.displayMetrics
         val c = resources.configuration
         line("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}")
-        line("จอ ${m.widthPixels}×${m.heightPixels} px · ${c.screenWidthDp}×${c.screenHeightDp} dp")
-        line("app ${packageManager.getPackageInfo(packageName, 0).versionName} · อ่านอย่างเดียว ยกเว้นการล้าง DTC ที่ยืนยันเอง")
+        line("Screen ${m.widthPixels}×${m.heightPixels} px · ${c.screenWidthDp}×${c.screenHeightDp} dp")
+        line("App ${packageManager.getPackageInfo(packageName, 0).versionName} · read-only, except for clearing codes you confirm yourself")
 
         updateLine = line(updateText(), if (updater.state == Update.AVAILABLE) AMBER else MUTED)
         val found = updater.state == Update.AVAILABLE
-        col.addView(button(if (found) "อัปเดตเป็น ${updater.release?.version}" else "ตรวจหารุ่นใหม่") {
+        col.addView(button(if (found) "Update to ${updater.release?.version}" else "Check for updates") {
             if (found) startUpdate() else updater.check()
-        }.apply { isEnabled = !updater.busy && updater.state != Update.CHECKING && !scanning && clearing == null },
+        }.apply { isEnabled = !updater.busy && updater.state != Update.CHECKING && !busy },
             LinearLayout.LayoutParams(-2, -2))
+
+        col.addView(CheckBox(this).apply {
+            text = "Count this device once a day · anonymous: no ID and no car data is sent"
+            textSize = 16f; setTextColor(MUTED); minHeight = dp(48)
+            isChecked = checkIn.enabled
+            setOnCheckedChangeListener { _, on -> checkIn.enabled = on; if (on) checkIn.runIfDue() }
+        }, LinearLayout.LayoutParams(-2, -2))
 
         val bt = adapter
         if (!hasPermission()) {
-            line("app ยังไม่ได้รับอนุญาตให้ใช้ Bluetooth", RED)
-            col.addView(button("อนุญาต Bluetooth") {
+            line("The app is not allowed to use Bluetooth yet", RED)
+            col.addView(button("Allow Bluetooth") {
                 requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 1)
             }, LinearLayout.LayoutParams(-2, -2))
         } else if (bt != null && bt.isEnabled) {
-            line("เลือก ELM327 จากอุปกรณ์ที่จับคู่แล้ว (ปิด ESP32 ก่อน เพราะต่อได้ทีละเครื่อง)", MUTED)
+            line("Choose the ELM327 from the paired devices (it accepts one connection at a time, so close other OBD apps)", MUTED)
             val chosen = chosenDevice(bt)?.address
             val paired = ObdSession.paired(bt)
-            if (paired.isEmpty()) line("ไม่มีอุปกรณ์ที่จับคู่ · จับคู่ใน Settings ของกล่อง (PIN 1234)", RED)
+            if (paired.isEmpty()) line("No paired devices · pair the ELM327 in the system settings (the PIN is often 1234)", RED)
             for (d in paired) {
                 val mark = if (d.address == chosen) "✓ " else ""
-                col.addView(button(mark + (d.name ?: "ไม่มีชื่อ")) {
+                col.addView(button(mark + (d.name ?: "unnamed")) {
                     prefs.edit().putString("device", d.address).apply()
                     demo = false
                     setReading(true)
                 }, LinearLayout.LayoutParams(-2, -2))
             }
         }
-        line("คำสั่งล่าสุด (ใหม่อยู่บน)", MUTED)
+        line("Latest commands (newest first)", MUTED)
         logView = line(logLines.reversed().joinToString("\n"), MUTED, 13f).apply { typeface = Typeface.MONOSPACE }
         return ScrollView(this).apply { addView(col) }
     }
@@ -740,25 +909,39 @@ class MainActivity : Activity() {
 
     private companion object {
         val HINTS = listOf("OBD", "ELM", "VLINK", "V-LINK")
-        const val HOLD = "กดค้าง 2 วินาทีเพื่อล้าง"
-        const val T_POWER = "กำลังไฟ"
-        const val T_SOC = "ระดับประจุ (SOC ค่าดิบ)"
-        const val T_RPM = "รอบมอเตอร์"
-        const val T_AMP = "กระแส (+ จ่ายออก)"
-        const val T_VOLT = "แรงดันแพ็ก"
-        const val T_TEMP = "อุณหภูมิแบต"
-        const val T_SPREAD = "ส่วนต่างแรงดันเซลล์"
-        const val T_SOH = "สุขภาพแบต (SOH)"
-        const val T_AUX = "แบต 12V"
+        const val HOLD = "Hold for 2 seconds to clear"
+        const val T_POWER = "Power"
+        const val T_SOC = "Charge (raw SOC)"
+        const val T_RPM = "Motor speed"
+        const val T_AMP = "Current (+ = out)"
+        const val T_VOLT = "Pack voltage"
+        const val T_TEMP = "Battery temperature"
+        const val T_SPREAD = "Cell voltage spread"
+        const val T_SOH = "Battery health (SOH)"
+        const val T_AUX = "12 V battery"
         val TILES = listOf(T_POWER, T_SOC, T_RPM, T_AMP, T_VOLT, T_TEMP, T_SPREAD, T_SOH, T_AUX)
-        const val T_CELL_MAX = "เซลล์สูงสุด"
-        const val T_CELL_MIN = "เซลล์ต่ำสุด"
-        const val T_TORQUE = "แรงบิด (ค่าดิบ)"
-        const val T_MOTOR_TEMP = "อุณหภูมิมอเตอร์"
-        const val T_REGEN = "ระดับ regen"
-        const val T_ODO = "เลขไมล์"
+        const val T_CELL_MAX = "Highest cell"
+        const val T_CELL_MIN = "Lowest cell"
+        const val T_TORQUE = "Torque (raw)"
+        const val T_MOTOR_TEMP = "Motor temperature"
+        const val T_REGEN = "Regen level"
+        const val T_ODO = "Odometer"
         val DRIVE_TILES = listOf(T_POWER, T_RPM, T_TORQUE, T_MOTOR_TEMP, T_REGEN, T_ODO)
-        val BOARDS = listOf(Board.MAIN to "หลัก", Board.BATTERY to "แบตเตอรี่", Board.DRIVE to "ขับขี่")
+        const val T_DCDC_V = "DC-DC output"
+        const val T_DCDC_A = "DC-DC current"
+        const val T_DCDC_W = "DC-DC power"
+        const val T_IMCU_V = "12 V at the IMCU"
+        const val T_OBD_V = "12 V at the OBD plug"
+        const val T_DROP = "Drop DC-DC − IMCU"
+        const val T_LOAD = "DC-DC load · temperature"
+        const val T_FLAGS = "DC-DC fault flags"
+        const val T_INSULATION = "HV insulation"
+        val TEST_TILES = listOf(T_DCDC_V, T_IMCU_V, T_OBD_V, T_DCDC_A, T_DCDC_W, T_DROP, T_LOAD, T_FLAGS, T_INSULATION)
+        val CSV = listOf(Pid.DCDC_V, Pid.IMCU_12V, Pid.OBD_12V, Pid.DCDC_A, Pid.DCDC_W, Pid.DCDC_LOAD,
+            Pid.DCDC_TEMP, Pid.DCDC_FLAGS, Pid.INSULATION)
+        const val LOW_V = 9.0
+        val BOARDS = listOf(Board.MAIN to "Main", Board.BATTERY to "Battery", Board.DRIVE to "Drive",
+            Board.TEST to "12 V test")
         val PANEL = Color.rgb(0x18, 0x1B, 0x20)
         val MUTED = Color.rgb(0x9A, 0xA3, 0xAE)
         val GREEN = Color.rgb(0x6F, 0xDC, 0x5A)

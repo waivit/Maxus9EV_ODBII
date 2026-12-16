@@ -62,24 +62,36 @@ class ClearReport(val steps: List<ClearStep>, val after: DtcScan?) {
 /** Sends each permit at most once, stops at the first failure, then scans again. */
 class DtcClearer(private val elm: Elm327, private val sleep: (Long) -> Unit = { Thread.sleep(it) }) {
     fun run(permits: List<ClearPermit>, progress: (String) -> Unit = {}): ClearReport {
+        otherCar()?.let { return ClearReport(listOf(notSent(permits.first(), it)), null) }
         val steps = mutableListOf<ClearStep>()
         for (p in permits) {
-            progress("กำลังล้าง ${p.ecu}…")
+            progress("Clearing ${p.ecu}…")
             val step = one(p)
             steps += step
             if (step.result != ClearResult.ACCEPTED) break
         }
         if (steps.all { it.result == ClearResult.NOT_SENT }) return ClearReport(steps, null)
-        progress("รอรถบันทึก แล้วอ่านใหม่…")
+        progress("Giving the car time to store it, then reading again…")
         sleep(SETTLE)
-        return ClearReport(steps, DtcReader(elm).scan { progress("อ่านใหม่: $it…") })
+        return ClearReport(steps, DtcReader(elm).scan { progress("Reading again: $it…") })
+    }
+
+    /**
+     * Why this car must not be cleared, or null for a MAXUS 9. The app is public, and
+     * on another model the same request could erase something nobody has tested. The
+     * motor controller names its software in the standard DID F194 ("MIFAMCU520").
+     */
+    private fun otherCar(): String? {
+        val id = elm.read22("7E3", "F194") ?: return "the car did not say which model it is"
+        val name = id.map { it.toChar() }.joinToString("")
+        return if ("MIFA" in name) null else "this is not a MAXUS 9 / MIFA 9, and clearing was only made for that car"
     }
 
     private fun one(p: ClearPermit): ClearStep {
         // Gear and road speed do not answer on this car, so motor speed is the check.
         val rpm = elm.read22(Pid.MOTOR_RPM.ecu, Pid.MOTOR_RPM.did)?.let(Pid.MOTOR_RPM::decode)
-        if (rpm == null) return notSent(p, "อ่านรอบมอเตอร์ไม่ได้ จึงยืนยันไม่ได้ว่ารถจอดอยู่")
-        if (abs(rpm) > STANDSTILL_RPM) return notSent(p, "มอเตอร์กำลังหมุน ต้องจอดสนิทก่อน")
+        if (rpm == null) return notSent(p, "the motor speed could not be read, so nothing proves the car is parked")
+        if (abs(rpm) > STANDSTILL_RPM) return notSent(p, "the motor is turning, park the car first")
         return elm.patiently { elm.clear(p) }
     }
 
@@ -91,7 +103,7 @@ class DtcClearer(private val elm: Elm327, private val sleep: (Long) -> Unit = { 
         fun notSent(p: ClearPermit, why: String) = ClearStep(p.ecu, p.request, ClearResult.NOT_SENT, null, why)
 
         fun judge(p: ClearPermit, text: String?): ClearStep {
-            val rx = "%03X".format(p.ecu.toInt(16) + 8)
+            val rx = Uds.replyId(p.ecu)
             val d = Uds.collect(text.orEmpty()).filter { it.id == rx }.map { it.data }
                 .firstOrNull { it[0] == 0x54 || (it.size >= 3 && it[0] == 0x7F && it[1] == 0x14) }
             val (result, nrc) = when {
@@ -103,13 +115,13 @@ class DtcClearer(private val elm: Elm327, private val sleep: (Long) -> Unit = { 
         }
 
         fun explain(nrc: Int?): String = when (nrc) {
-            0x11 -> "ระบบนี้ไม่รองรับการล้างรหัส"
-            0x12, 0x13 -> "ระบบนี้ไม่รับคำสั่งรูปแบบนี้"
-            0x22 -> "สภาพรถตอนนี้ยังไม่ให้ล้าง"
-            0x31 -> "ระบบนี้ไม่รับรหัสที่ขอล้าง อาจล้างทีละรหัสไม่ได้"
-            0x33 -> "ต้องปลดล็อกด้วยเครื่องมือศูนย์"
-            0x7F -> "ต้องใช้โหมดของเครื่องมือศูนย์"
-            else -> "ไม่ทราบเหตุผล"
+            0x11 -> "this system cannot clear codes this way"
+            0x12, 0x13 -> "this system does not accept the request in this form"
+            0x22 -> "the car does not allow it in its current state"
+            0x31 -> "this system does not accept this code, it may not clear single codes"
+            0x33 -> "needs to be unlocked with a workshop tool"
+            0x7F -> "needs a workshop session"
+            else -> "reason unknown"
         } + " (NRC %02X)".format(nrc ?: 0)
     }
 }

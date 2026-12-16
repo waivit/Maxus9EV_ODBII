@@ -22,21 +22,42 @@ open class DemoLink : Link {
     protected open fun reply(cmd: String): String {
         if (cmd == "ATZ") return "ELM327 v1.5"
         if (cmd.startsWith("ATSH ")) header = cmd.drop(5)
+        if (cmd == "ATRV") return "%.1fV".format(java.util.Locale.US, 13.9 + 0.1 * kotlin.math.sin(tick / 3.0))
         if (cmd.startsWith("AT")) return "OK"
         if (cmd.startsWith("19 02 ")) {
             parked = true
             val mask = cmd.drop(6).toInt(16)
             if (header == "7E4") return codeList(codes.filter { it.takeLast(2).toInt(16) and mask != 0 })
         }
+        if (cmd.startsWith("19 04 ") && header == "7E4") {
+            val code = cmd.substring(6, 14).replace(" ", "")
+            val known = CODES.firstOrNull { it.startsWith(code) } ?: return "7EC037F1931"
+            return frames("7EC", "5904${known}0101B0210018")       // an invented record
+        }
+        if (cmd.startsWith("19 06 ") && header == "7E4") return "7EC037F1912"
         if (cmd.startsWith("14 ") && header == "7E4") {
             val group = cmd.drop(3).replace(" ", "")
             return if (codes.removeAll { group == "FFFFFF" || it.startsWith(group) }) "7EC0154" else "7EC037F1431"
         }
         if (!cmd.startsWith("22 ")) return "NO DATA"
         val did = cmd.drop(3).replace(" ", "")
-        val data = data(did) ?: return "NO DATA"
+        val data = (if (header == "7E4") ccu(did) else data(did)) ?: return "NO DATA"
         val rx = "%03X".format(header.toInt(16) + 8)
         return frames(rx, "62$did$data")
+    }
+
+    /** The CCU reuses DID numbers that mean battery modules on the BMS. */
+    protected open fun ccu(did: String): String? {
+        val amps = (27 + 3 * kotlin.math.sin(tick / 4.0)).toInt()
+        return when (did) {
+            "B021" -> { tick++; "0071" }
+            "B022" -> "%04X".format(amps)
+            "B023" -> "%04X".format((14.125 * amps).toInt() + 4)
+            "B025" -> "0034"
+            "B026" -> "0050"
+            "B019" -> "00000000"
+            else -> null
+        }
     }
 
     protected open fun data(did: String): String? = when (did) {
@@ -54,6 +75,9 @@ open class DemoLink : Link {
         "B401" -> "%04X".format(if (parked) 32767 else (32767 + 120 * kotlin.math.sin(tick / 6.0)).toInt())
         "B405" -> "58"
         "B480" -> "01"
+        "B024" -> "8B"
+        "F194" -> "MIFAMCU520".map { "%02X".format(it.code) }.joinToString("")
+        "B045" -> "3FFF"
         "E101" -> "010B08"
         in Module.DIDS -> Module.DIDS.indexOf(did).let { "%04X%04X8B8AA0".format(5446 + it % 3, 5442 - it % 4) }
         else -> null

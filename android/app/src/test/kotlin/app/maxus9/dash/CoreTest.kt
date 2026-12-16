@@ -15,13 +15,14 @@ class CoreTest {
         "ATSH 7E5", "ATCRA 7ED", "ATCF 7E8", "ATCM 7F8", "ATCSM1", "ATMA", "ATDPN",
         "ATRV", "ATI", "atsh 7e5", "ATSH7E5", "01 0C", "0100", "22 B0 61", "22 B0 61 B0 62",
         "09 04", "09 00", "03", "07", "0A", "19 02 FF", "19 01 FF", "19 0A", "ATSH 7DF", "ATCRA",
+        "19 04 1D 65 01 FF", "19 06 1D 65 01 FF",              // app only, not in safety.c
     ).forEach { assertTrue("should pass: $it", SafetyGate.allowed(it)) }
 
     @Test fun blockedCommands() = listOf(
         "04", "14 FF FF FF", "10 03", "11 01", "27 01", "2E B4 80 02", "2F 01 02 03",
         "31 01 FF 00", "3E 00", "28 03 01", "85 02", "34 00 44",
-        "03 00", "07 01", "0A 00", "19 02", "19 02 FF 00", "19 04 0A 80 00 FF",
-        "19 06 0A 80 00 FF", "19 14", "14 FF FF", "04 00", "14 1D 65 01",
+        "03 00", "07 01", "0A 00", "19 02", "19 02 FF 00", "19 04 0A 80 00",
+        "19 06 0A 80 00", "19 04", "19 04 0A 80 00 FF 00", "19 05 0A 80 00 FF", "19 18 0A 80 00 FF", "19 14", "14 FF FF", "04 00", "14 1D 65 01",
         "22 F1 90", "22 B0 61 F1 90", "09 02",
         "ATWM 11", "ATSW 20", "ATPP FF OFF", "ATPP FF SV", "ATSD 01", "ATD", "ATBRD 10",
         "ATSHE40", "", "   ", "22", "22 B0", "01", "ZZ", "22 B0 61\r04", "ATZ;04", "ATSP6\r10 03",
@@ -83,7 +84,7 @@ class CoreTest {
         var now = 0L
         val log = mutableListOf<String>()
         val elm = Elm327(link, { log += it }, { now }, { now += it })
-        val live = LiveReader(elm) { now }
+        val live = LiveReader(elm, { now })
     }
 
     @Test fun liveValues() {
@@ -262,9 +263,10 @@ class CoreTest {
         var rpmData = rpm
         var badHeader = ""
         var mute = false                        // ECUs stop answering 19
+        var ident: String? = "4D4946414D4355353230"     // "MIFAMCU520"
         val r = Rig(object : DemoLink() {
             var hdr = ""
-            override fun data(did: String) = if (did == "B402") rpmData else super.data(did)
+            override fun data(did: String) = when (did) { "B402" -> rpmData; "F194" -> ident; else -> super.data(did) }
             override fun reply(cmd: String): String {
                 if (cmd.startsWith("ATSH ")) { if (cmd.drop(5) == badHeader) return "?"; hdr = cmd.drop(5) }
                 if (cmd.startsWith("14") && answer != null) return answer
@@ -349,6 +351,19 @@ class CoreTest {
         val t = ClearRig(); t.badHeader = "7E4"
         assertEquals(ClearResult.NOT_SENT, t.run(t.permit(null)).steps.single().result)
         assertTrue(t.sent.isEmpty())
+    }
+
+    @Test fun onlyAMaxus9IsCleared() {
+        fun ascii(s: String) = s.map { "%02X".format(it.code) }.joinToString("")
+        for (id in listOf(ascii("EH32MCU520"), null)) {
+            val t = ClearRig(); t.ident = id
+            val rep = t.run(t.permit(null))
+            assertEquals(ClearResult.NOT_SENT, rep.steps.single().result); assertNull(rep.after)
+            assertTrue(t.sent.isEmpty())
+        }
+        val t = ClearRig()
+        t.run(t.permit("P1FC1-03"))
+        assertEquals(1, t.r.link.sent.count { it == "22 F1 94" })
     }
 
     @Test fun onlyAClearYesCounts() {
@@ -443,6 +458,104 @@ class CoreTest {
             0x2F to Exist.YES, 0x41 to Exist.YES)) assertEquals(want, Dtc("X", st).exist)
         assertFalse("not tested is neither", Dtc("X", 0x50).isRecent)
         assertTrue(Dtc("X", null).isRecent)
+    }
+
+    // ---- 12 V test board, stored records, meanings ----
+    @Test fun testBoard() {
+        val r = Rig(DemoLink()); r.elm.init()
+        val ex = Extremes { r.now }
+        val live = LiveReader(r.elm, { r.now }, ex::add)
+        repeat(3) { assertTrue(live.cycle(Board.TEST) > 0) }
+        val s = live.snapshot()
+        assertEquals(14.125, s[Pid.DCDC_V]!!, 1e-9); assertEquals(13.9, s[Pid.IMCU_12V]!!, 1e-9)
+        assertEquals(0.225, s.wiringDrop!!, 1e-9); assertEquals(true, s.dcdcAddsUp)
+        assertEquals(0.0, s[Pid.DCDC_FLAGS]!!, 0.0); assertEquals(40.0, s[Pid.DCDC_TEMP]!!, 0.0)
+        assertEquals(13.0, s[Pid.DCDC_LOAD]!!, 0.0); assertEquals(8191.5, s[Pid.INSULATION]!!, 0.0)
+        assertTrue(s[Pid.OBD_12V]!! in 13.7..14.1); assertNotNull(ex[Pid.OBD_12V]); assertNull(ex[Pid.DCDC_A])
+        assertTrue(r.link.sent.all(SafetyGate::allowed))
+        val sent = r.link.sent.size; live.cycle(Board.MAIN)
+        assertFalse("other boards never ask for it", "ATRV" in r.link.sent.drop(sent))
+        r.now += 6_000
+        assertNull("stale", s.wiringDrop); assertNull(s.dcdcAddsUp); assertNull(s[Pid.OBD_12V])
+    }
+
+    /** Our own scans of 2026-08-21 and 2026-08-24: raw B021, B022, B023. */
+    @Test fun dcdcScansAddUp() {
+        for ((v, a, w) in listOf(Triple(113, 28, 400), Triple(113, 30, 427), Triple(114, 29, 418), Triple(114, 24, 344), Triple(113, 27, 397))) {
+            val r = Rig(object : DemoLink() {
+                override fun ccu(did: String) = when (did) { "B021" -> "%04X".format(v); "B022" -> "%04X".format(a); "B023" -> "%04X".format(w); else -> null }
+            }); r.elm.init(); r.live.cycle(Board.TEST)
+            assertEquals(true, r.live.snapshot().dcdcAddsUp)
+        }
+        val bad = Rig(object : DemoLink() { override fun ccu(did: String) = if (did == "B023") "0320" else super.ccu(did) })
+        bad.elm.init(); bad.live.cycle(Board.TEST)
+        assertEquals(false, bad.live.snapshot().dcdcAddsUp)
+    }
+
+    @Test fun supplyIsWatchedWhileTheCarIsSilent() {
+        var volts = "12.4V"
+        val r = Rig(object : DemoLink() {
+            override fun data(did: String): String? = null
+            override fun ccu(did: String): String? = null
+            override fun reply(cmd: String) = if (cmd == "ATRV") volts else super.reply(cmd)
+        }); r.elm.init()
+        val ex = Extremes { r.now }
+        val live = LiveReader(r.elm, { r.now }, ex::add)
+        assertEquals("the car itself is silent", 0, live.cycle(Board.TEST))
+        assertEquals(12.4, live.snapshot()[Pid.OBD_12V]!!, 0.0)
+        r.now = 5000; volts = "8.7V"; live.cycle(Board.TEST); volts = "14.1"; live.cycle(Board.TEST)
+        assertEquals(8.7, ex[Pid.OBD_12V]!!.low, 0.0); assertEquals(14.1, ex[Pid.OBD_12V]!!.high, 0.0)
+        assertTrue(ex[Pid.OBD_12V]!!.lowAt >= 5000)
+        for (bad in listOf("?", "", "OK", "0.0V", "45.1V")) { volts = bad; assertNull(bad, r.elm.supplyVolts()) }
+        ex.reset(); assertNull(ex[Pid.OBD_12V])
+    }
+
+    private fun freeze(reply: (String) -> String): Pair<List<FreezeReply>, List<String>> {
+        val log = mutableListOf<String>()
+        val elm = Elm327(object : DemoLink() {
+            override fun reply(cmd: String) = if (cmd.startsWith("19 0")) reply(cmd) else super.reply(cmd)
+        }, { log += it }, { 0 }, {})
+        return FreezeReader(elm).read("7E4", Dtc("P1D65-01", 0x2E, "1D 65 01")) to log
+    }
+
+    @Test fun storedRecords() {
+        val (l, _) = freeze { if (it == "19 04 1D 65 01 FF") "7EC100C59041D65012E\r7EC210101B0210018AA" else "7EC037F1912" }
+        assertEquals(listOf("19 04 1D 65 01 FF", "19 06 1D 65 01 FF"), l.map { it.request })
+        assertEquals(Answer.OK, l[0].answer); assertEquals("0101B0210018", hex(l[0].data))
+        assertEquals(Answer.REFUSED, l[1].answer); assertEquals(0x12, l[1].nrc)
+        val (none, _) = freeze { if (it.startsWith("19 04")) "7EC0659041D65012E" else "NO DATA" }
+        assertEquals(Answer.OK, none[0].answer); assertEquals(0, none[0].data.size); assertEquals(Answer.NONE, none[1].answer)
+        // Another code's record, another ECU, and cut or overflowing replies are not accepted.
+        assertEquals(Answer.INCOMPLETE, freeze { "7EC0659041FC10328" }.first[0].answer)
+        assertEquals(Answer.NONE, freeze { "7ED0659041D65012E" }.first[0].answer)
+        assertEquals(Answer.INCOMPLETE, freeze { "7EC101459041D65012E" }.first[0].answer)
+        assertEquals(Answer.TOO_LONG, freeze { "7EC144059041D65012E BUFFER FULL" }.first[0].answer)
+    }
+
+    @Test fun vinNeverLeavesAStoredRecord() {
+        // Synthetic VIN "ABCDEFGHJ12345678" spread over frames; also in a reply that was cut short.
+        val vin = "ABCDEFGHJ12345678".map { "%02X".format(it.code) }
+        val body = "59041D65012E" + "01" + vin.joinToString("") + "00"
+        val total = body.length / 2
+        val frames = listOf("7EC1%03X%s".format(total, body.take(12))) +
+            body.drop(12).chunked(14).mapIndexed { i, c -> "7EC2%X%s".format(i + 1, c) }
+        for (reply in listOf(frames.joinToString("\r"), frames.joinToString("\r").replace("7EC1019", "7EC1039"))) {
+            val (l, log) = freeze { reply }
+            val shown = l[0].raw + hex(l[0].data) + log.joinToString()
+            for (piece in vin.windowed(3)) assertFalse(piece.joinToString(""), piece.joinToString("") in shown)
+            assertTrue("**" in l[0].raw); assertTrue("7EC10" in l[0].raw)
+        }
+        val glued = SafetyGate.scrubFrames(frames.joinToString(""))
+        for (piece in vin.windowed(3)) assertFalse(piece.joinToString("") in glued)
+        val plain = "7EC100B5902FF1D6501 7EC212E1FC10328AAAA"
+        assertEquals(plain, SafetyGate.scrubFrames(plain)); assertEquals("NO DATA", SafetyGate.scrubFrames("NO DATA"))
+    }
+
+    @Test fun meaningsDependOnTheEcu() {
+        for (k in listOf("7E4 P1D65-01", "7E4 P1FC1-03", "7E5 U1563-16", "7E5 P1E48-00", "7E3 U1563-16", "7E3 P1C73-00", "7E3 P3191-00",
+            "7E3 P316D-00", "7E3 P3194-16", "7E3 P1DC0-00", "7E3 P1623-96", "7E3 U1269-87", "7E3 U1782-87"))
+            assertNotNull(k, DtcInfo.meaning(k.take(3), k.drop(4)))
+        assertNull(DtcInfo.meaning("7E5", "P1DC0-00")); assertNull(DtcInfo.meaning("7E3", "P1DC0-01"))
     }
 
     @Test fun deadLinkIsReported() {

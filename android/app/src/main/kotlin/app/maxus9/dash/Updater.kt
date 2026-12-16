@@ -63,8 +63,8 @@ class Updater(private val app: Context, private val log: (String) -> Unit, priva
             set(if (r == null) Update.CURRENT else Update.AVAILABLE)
         }, { e ->
             set(if (release == null) Update.IDLE else Update.AVAILABLE,
-                if (e.message == LIMITED) "GitHub จำกัดจำนวนการตรวจชั่วคราว ลองใหม่ภายหลัง"
-                else "ตรวจหารุ่นใหม่ไม่ได้ · ดูว่ากล่องต่ออินเทอร์เน็ตอยู่")
+                if (e.message == LIMITED) "GitHub limits the number of checks for now, try again later"
+                else "Could not check for updates · is this device online?")
         })
     }
 
@@ -76,8 +76,8 @@ class Updater(private val app: Context, private val log: (String) -> Unit, priva
         set(Update.DOWNLOADING)
         work({ download(r) }, { file ->
             set(Update.INSTALLING)
-            work({ commit(file) }, {}, { failed("เริ่มติดตั้งไม่ได้") })
-        }, { failed("โหลดไม่สำเร็จ หรือไฟล์ไม่ถูกต้อง · ลองใหม่") })
+            work({ commit(file) }, {}, { failed("Could not start the installation") })
+        }, { failed("The download failed or the file is not valid · try again") })
     }
 
     /** The system dialog was left without an answer reaching the app. */
@@ -98,13 +98,6 @@ class Updater(private val app: Context, private val log: (String) -> Unit, priva
                 main.post { if (!closed) { log("update: ${e.message}"); fail(e) } }
             }
         }
-    }
-
-    private fun open(url: String) = (URL(url).openConnection() as HttpURLConnection).apply {
-        connectTimeout = 15_000
-        readTimeout = 20_000
-        // The default value would name the device model.
-        setRequestProperty("User-Agent", "android-app")
     }
 
     private fun text(c: HttpURLConnection): String = c.inputStream.use { input ->
@@ -174,8 +167,8 @@ class Updater(private val app: Context, private val log: (String) -> Unit, priva
             PackageInstaller.STATUS_SUCCESS -> Unit
             else -> {
                 log("update: install status $status $message")
-                failed(if (status == PackageInstaller.STATUS_FAILURE_ABORTED) "ยกเลิกการติดตั้งแล้ว"
-                    else "ติดตั้งไม่สำเร็จ · โหลดผ่านเบราว์เซอร์แทนได้")
+                failed(if (status == PackageInstaller.STATUS_FAILURE_ABORTED) "Installation cancelled"
+                    else "Installation failed · you can download it in a browser instead")
             }
         }
     }
@@ -186,6 +179,14 @@ class Updater(private val app: Context, private val log: (String) -> Unit, priva
 
     companion object {
         private const val LIMITED = "rate limited"
+
+        internal fun open(url: String) = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15_000
+            readTimeout = 20_000
+            // The default value would name the device model.
+            setRequestProperty("User-Agent", "android-app")
+        }
+
         /** Called by [InstallReceiver] on the main thread. */
         @Volatile internal var listener: ((Int, String?) -> Unit)? = null
     }

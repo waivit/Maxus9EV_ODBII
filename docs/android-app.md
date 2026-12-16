@@ -12,7 +12,8 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | 0 | Pair the box with the ELM327 | done at the car (user, PIN 1234) |
 | 1 | Live values | at the car 2026-12-16: all 3 boards read (0.5.0). Link stability open (H10) |
 | 2 | Diag: read DTCs on request | at the car 2026-12-16 (0.5.0 and 0.6.0): all 3 ECUs read completely (H9) |
-| – | Diag as a table (0.6.1) | desk: unit tests pass, APK builds. Never seen on the box yet |
+| – | Diag as a table (0.6.1) | seen on the box 2026-12-16 |
+| – | Compact Diag, large power and SOC on Main (0.6.2) | desk: unit tests pass, APK builds. Never seen on the box yet |
 | – | App update from inside the app (0.4.0) | desk: rules unit tested, APK builds. Installing never tried on a device |
 | – | 12 V test board, code meanings, stored records (0.6.0) | desk: unit tests pass, APK builds. Car pending (H12–H15) |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
@@ -38,10 +39,14 @@ not a proven cause.
 
 | Board | Shows |
 | --- | --- |
-| Main | power, SOC, motor speed, current, pack voltage, battery temperature, cell spread, SOH, 12 V |
+| Main | power and SOC large, each with a bar; motor speed, current, pack voltage, battery temperature, cell spread, SOH, 12 V |
 | Battery | highest and lowest cell with their cell numbers, spread, and the 12 modules |
 | Drive | power, motor speed, torque, motor temperature, regen level, odometer |
 | 12 V test | see below |
+
+On Main the power bar goes right for power out and left, in green, for regen or
+charging (from 0.6.2). Its scale is fixed at −60 to 180 kW. Beyond that the bar is
+full, but the number stays right.
 
 Only the values of the board on the screen are read. The module values use the MG
 formulas, are **not confirmed on this car** (H7) and the screen says so. The car
@@ -83,7 +88,8 @@ on `7DF`.
   ELM327 cannot hold that much (`BUFFER FULL`), so both looked unreadable.
 - Codes are shown in one table (from 0.6.1): No., Code, ECU, Description, Exist and
   Mileage. The same code from two ECUs makes two lines. Tap a line to pick it. The
-  buttons under the table then act on that line.
+  buttons above the table then act on that line. On a screen narrower than 1000 dp
+  they are below it.
 - **Mileage is always `–` for now.** `19 02` does not return it. The car may keep it
   in the stored data, whose layout is unknown. The current odometer is not shown
   instead, because it is not where the fault happened. On a screen narrower than

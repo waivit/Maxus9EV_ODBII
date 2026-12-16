@@ -14,22 +14,27 @@ class Dtc(val code: String, val status: Int?, val bytes: String? = null) {
             .ifEmpty { "ยังทดสอบไม่เสร็จ" } + " (สถานะ %02X)".format(s)
     } ?: "รหัส OBD มาตรฐาน"
 
-    private companion object {
+    companion object {
         // testFailed, failedThisCycle, pending, confirmed, failedSinceClear, warning lamp
         const val FAILURE_BITS = 0xAF
-        val BITS = listOf(
+        private val BITS = listOf(
             0x80 to "สั่งไฟเตือน", 0x01 to "กำลังเกิดอยู่", 0x02 to "เกิดในรอบนี้",
             0x08 to "ยืนยันแล้ว", 0x04 to "รอยืนยัน", 0x20 to "เคยเกิดตั้งแต่ล้างรหัสครั้งล่าสุด",
         )
     }
 }
 
-enum class Answer { OK, REFUSED, INCOMPLETE, NONE }
+/** [TOO_LONG]: the adapter said its buffer overflowed. */
+enum class Answer { OK, REFUSED, INCOMPLETE, TOO_LONG, NONE }
 
-/** Outcome of one request. [raw] is always kept, above all when nothing decoded. */
+/**
+ * Outcome of one request. [raw] is always kept, above all when nothing decoded.
+ * [announced] is how many codes the ECU said it would send, if the reply was long.
+ */
 class DtcReply(
     val name: String, val ecu: String, val request: String,
     val answer: Answer, val codes: List<Dtc>, val nrc: Int?, val raw: String,
+    val announced: Int? = null,
 )
 
 class DtcScan(val replies: List<DtcReply>, internal val elm: Elm327, internal val at: Long) {
@@ -54,7 +59,11 @@ class DtcReader(private val elm: Elm327) {
         elm.patiently {
             for ((name, ecu) in ECUS) {
                 progress(name)
-                out += uds(name, ecu)
+                val r = uds(name, ecu)
+                out += r
+                // The ECU may still be sending what the adapter dropped, and that
+                // would spoil the next reply. Seen at the car on 2026-12-16.
+                if (r.answer == Answer.INCOMPLETE || r.answer == Answer.TOO_LONG) elm.pause(DRAIN)
             }
             for ((name, mode) in OBD) {
                 progress(name)
@@ -65,15 +74,21 @@ class DtcReader(private val elm: Elm327) {
     }
 
     private fun uds(name: String, ecu: String): DtcReply {
-        val req = "19 02 FF"
+        // Only codes with a failure bit. Mask FF also returns every code not tested
+        // yet (IMCU: 265), far more than the adapter can hold.
+        val req = "19 02 %02X".format(Dtc.FAILURE_BITS)
         val text = elm.request(ecu, req, TIMEOUT)
         val rx = "%03X".format(ecu.toInt(16) + 8)
         val m = Uds.collect(text.orEmpty()).firstOrNull {
             it.id == rx && (it.data[0] == 0x59 || (it.data[0] == 0x7F && it.data.getOrNull(1) == 0x19))
         }
         fun reply(a: Answer, codes: List<Dtc> = emptyList(), nrc: Int? = null) =
-            DtcReply(name, ecu, req, a, codes, nrc, text ?: "[timeout]")
-        val d = m?.data ?: return reply(if (text != null && hasFrame(text, rx)) Answer.INCOMPLETE else Answer.NONE)
+            DtcReply(name, ecu, req, a, codes, nrc, text ?: "[timeout]", announced(text.orEmpty(), rx))
+        val d = m?.data ?: return reply(when {
+            text == null || !hasFrame(text, rx) -> Answer.NONE
+            "BUFFER FULL" in text -> Answer.TOO_LONG
+            else -> Answer.INCOMPLETE
+        })
         if (d[0] == 0x7F) return if (d.size >= 3) reply(Answer.REFUSED, nrc = d[2]) else reply(Answer.INCOMPLETE)
         if (d.size < 3 || d[1] != 0x02) return reply(Answer.INCOMPLETE)
         val codes = (3..d.size - 4 step 4).map { i ->
@@ -105,11 +120,17 @@ class DtcReader(private val elm: Elm327) {
         return DtcReply(name, DtcScan.FUNCTIONAL, req, a, codes, refused?.data?.get(2), text ?: "[timeout]")
     }
 
+    /** Code count from the first frame of a long reply: "7EB 1427 59 02 FF ..." -> 265. */
+    private fun announced(text: String, rx: String): Int? =
+        text.split(' ').firstOrNull { it.length >= 11 && it.startsWith(rx + "1") && it.startsWith("5902", 7) }
+            ?.substring(4, 7)?.toIntOrNull(16)?.let { (it - 3) / 4 }
+
     private fun hasFrame(text: String, idPrefix: String) =
         text.split(' ').any { t -> t.length >= 5 && t.startsWith(idPrefix) && t.all { it in '0'..'9' || it in 'A'..'F' } }
 
     companion object {
         private const val TIMEOUT = 8_000L
+        private const val DRAIN = 3_000L
         val ECUS = listOf("แบตเตอรี่ (BMS)" to "7E5", "มอเตอร์ (IMCU)" to "7E3", "ควบคุมกลาง (CCU)" to "7E4")
         val OBD = listOf("OBD รหัสที่บันทึกไว้" to 0x03, "OBD รหัสที่รอยืนยัน" to 0x07, "OBD รหัสถาวร" to 0x0A)
     }

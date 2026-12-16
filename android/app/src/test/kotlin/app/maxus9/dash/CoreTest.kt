@@ -145,8 +145,32 @@ class CoreTest {
     }
 
     // ---- DTC scan ----
+    @Test fun scanAsksOnlyForProblems() {
+        val r = Rig(DemoLink()); r.elm.init()
+        val s = DtcReader(r.elm).scan()
+        assertEquals(3, r.link.sent.count { it == "19 02 AF" }); assertFalse("19 02 FF" in r.link.sent)
+        assertEquals(listOf("P1D65-01", "P1FC1-03", "U1563-16"), s.replies[2].codes.map { it.code })
+        assertEquals(0, s.untested)
+    }
+
+    /** Raw replies to "19 02 FF" photographed at the car on 2026-12-16. */
+    @Test fun repliesTooLongForTheAdapter() {
+        val bms = "7ED10DB5902FFC19887 7ED21401F8100501E9C 7ED2200501EC200401E 7ED23AA00501EAB0050"
+        val imcu = "7EB14275902FF1A0000 7EB21501B4100501B42 7EB2200501BC100501B 7EB241BC000501B0800 " +
+            "7EB233200501BC20050 7EB2D501BA90150 BUFFER FULL"
+        val ccu = "7EB277700501C780050 7EC101F5902FF1D6501 7EC212E1D831C501FC1 7EC2203281FEF8750E0"
+        val s = scanWith { hdr, _ -> when (hdr) { "7E5" -> bms; "7E3" -> imcu; "7E4" -> ccu; else -> null } }
+        assertEquals(listOf(Answer.INCOMPLETE, Answer.TOO_LONG, Answer.INCOMPLETE), s.replies.take(3).map { it.answer })
+        assertEquals(listOf(54, 265, 7), s.replies.take(3).map { it.announced })
+        assertTrue(s.clearable.isEmpty())
+        assertTrue("waits for each ECU to finish", s.at >= 9_000)
+    }
+
+    /** An ECU that ignores the mask still must not turn untested codes into problems. */
     @Test fun scanSeparatesProblemsFromUntested() {
-        val r = Rig(DemoLink())
+        val r = Rig(object : DemoLink() {
+            override fun reply(cmd: String) = super.reply(if (cmd == "19 02 AF") "19 02 FF" else cmd)
+        })
         r.elm.init()
         val s = DtcReader(r.elm).scan()
         val ccu = s.replies.single { it.ecu == "7E4" }
@@ -214,8 +238,9 @@ class CoreTest {
             override fun reply(cmd: String): String {
                 if (cmd.startsWith("ATSH ")) { if (cmd.drop(5) == badHeader) return "?"; hdr = cmd.drop(5) }
                 if (cmd.startsWith("14") && answer != null) return answer
-                if (cmd == "19 02 FF" && mute) return "NO DATA"
-                if (cmd == "19 02 FF" && hdr != "7E4" && hdr in ecus)
+                if (cmd == "19 02 AF" && mute) return "NO DATA"
+                if (cmd == "19 02 AF" && hdr == "7E4") return super.reply("19 02 FF")
+                if (cmd == "19 02 AF" && hdr != "7E4" && hdr in ecus)
                     return codeList(listOf("0A800028")).replace("7EC", "%03X".format(hdr.toInt(16) + 8))
                 return super.reply(cmd)
             }
@@ -229,7 +254,7 @@ class CoreTest {
 
     @Test fun demoListMatchesTheCar() {
         val r = Rig(DemoLink()); r.elm.init()
-        assertEquals(DemoLink.DTC_CCU.replace('\r', ' '), DtcReader(r.elm).scan().replies[2].raw.trim())
+        assertEquals(DemoLink.DTC_CCU.replace('\r', ' '), r.elm.request("7E4", "19 02 FF"))
     }
 
     @Test fun clearsOneCodeOnce() {

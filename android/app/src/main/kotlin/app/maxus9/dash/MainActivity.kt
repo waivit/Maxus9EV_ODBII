@@ -491,7 +491,8 @@ class MainActivity : Activity() {
         if (!s.answered) {
             col.line("ไม่สามารถติดต่อระบบใดได้ · เปิดรถให้เป็น READY แล้วสแกนใหม่", RED, 22f)
         } else {
-            col.line("บันทึกว่ามีปัญหา ${s.problems} รหัส · ยังทดสอบไม่เสร็จ ${s.untested} รหัส",
+            col.line((if (s.problems > 0) "บันทึกว่ามีปัญหา ${s.problems} รหัส" else "ไม่พบรหัสปัญหาในระบบที่อ่านได้") +
+                (if (s.untested > 0) " · ยังทดสอบไม่เสร็จ ${s.untested} รหัส" else ""),
                 if (s.problems > 0) AMBER else Color.WHITE, 22f)
             if (s.unread.isNotEmpty())
                 col.line("อ่านไม่ได้: " + s.unread.joinToString(", ") { it.name } +
@@ -525,11 +526,14 @@ class MainActivity : Activity() {
     }
 
     private fun outcome(r: DtcReply) = when (r.answer) {
-        Answer.OK -> if (r.codes.isEmpty()) "ตอบ · ไม่มีรหัส" else "ตอบ · ${r.codes.size} รหัส"
+        Answer.OK -> if (r.codes.isEmpty()) "ตอบ · ไม่มีรหัสปัญหา" else "ตอบ · ${r.codes.size} รหัส"
         Answer.REFUSED -> "ไม่รองรับหรือปฏิเสธคำขอ (NRC %02X)".fmt(r.nrc ?: 0)
-        Answer.INCOMPLETE -> "ตอบไม่ครบ · ลองสแกนใหม่"
+        Answer.INCOMPLETE -> "ตอบไม่ครบ${count(r)} · ลองสแกนใหม่"
+        Answer.TOO_LONG -> "รายการยาวเกินที่ ELM327 รับได้${count(r)}"
         Answer.NONE -> "ไม่สามารถติดต่อได้"
     }
+
+    private fun count(r: DtcReply) = r.announced?.let { " (รถแจ้งว่ามี $it รหัส)" }.orEmpty()
 
     @SuppressLint("MissingPermission")
     private fun infoView(): View {

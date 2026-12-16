@@ -61,6 +61,7 @@ class Elm327(
     }
 
     internal fun now() = clock()
+    internal fun pause(ms: Long) = sleep(ms)
 
     fun init() {
         command("ATZ", 5000)

@@ -23,7 +23,11 @@ open class DemoLink : Link {
         if (cmd == "ATZ") return "ELM327 v1.5"
         if (cmd.startsWith("ATSH ")) header = cmd.drop(5)
         if (cmd.startsWith("AT")) return "OK"
-        if (cmd == "19 02 FF") { parked = true; if (header == "7E4") return codeList(codes) }
+        if (cmd.startsWith("19 02 ")) {
+            parked = true
+            val mask = cmd.drop(6).toInt(16)
+            if (header == "7E4") return codeList(codes.filter { it.takeLast(2).toInt(16) and mask != 0 })
+        }
         if (cmd.startsWith("14 ") && header == "7E4") {
             val group = cmd.drop(3).replace(" ", "")
             return if (codes.removeAll { group == "FFFFFF" || it.startsWith(group) }) "7EC0154" else "7EC037F1431"

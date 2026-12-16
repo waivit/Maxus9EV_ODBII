@@ -1,127 +1,132 @@
-# MAXUS 9 EV - OBD2 Data Reader
+# MAXUS 9 EV: reading an electric car that nobody had documented
 
-Read battery and drivetrain data from a MAXUS 9 EV — over an ELM327 Bluetooth
-adapter, or natively over CAN with an ESP32-S3.
+[![Latest release](https://img.shields.io/github/v/release/waivit/Maxus9EV_ODBII?include_prereleases&filter=app-v*&label=app)](https://github.com/waivit/Maxus9EV_ODBII/releases)
+[![Downloads](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fwaivit%2FMaxus9EV_ODBII%2Fstats%2Fbadge-downloads.json)](https://github.com/waivit/Maxus9EV_ODBII/releases)
+[![Devices per day](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fwaivit%2FMaxus9EV_ODBII%2Fstats%2Fbadge-active.json)](docs/android-app.md#updates-inside-the-app)
+[![Licence: GPL v3](https://img.shields.io/badge/licence-GPLv3-blue)](LICENSE)
 
-## Project goals
+The MAXUS 9 (also sold as MIFA 9) has no public list of diagnostic data. This
+project works it out from a real car with a cheap ELM327 adapter and an ESP32,
+writes down the evidence, and turns the result into tools you can use: an Android
+app for the car screen, two ESP32 devices and a set of Python scripts.
 
-1. ~~**Read the regenerative braking level (High / Medium / Low).**~~ ✅ **DONE** —
-   it is `22 B4 80` on header `7E3`: `00`=Low, `01`=Medium, `02`=High. Found by
-   scanning every DID at each of the three levels and keeping the one that stepped
-   through in order ([`13-regen-level-found.md`](docs/findings/13-regen-level-found.md)).
-   A passive sniff could never have reached it — the OBD port is gateway-isolated
-   ([`11-native-can-ecu-scan.md`](docs/findings/11-native-can-ecu-scan.md)) — but the
-   setting is *stored*, and stored values are what Service 22 reads.
-   *Follow-on, now answered: it **cannot be written**. An Extended Diagnostic
-   Session opens fine and Service `2E` becomes available there, but the ECU
-   refuses the DID itself with `requestOutOfRange` at every level — `B480`
-   mirrors the selector rather than storing it
-   ([`14-regen-write-attempt.md`](docs/findings/14-regen-write-attempt.md)).*
-2. **Read accurate battery state** — SOC, SOH, temperatures, per-cell voltages.
-3. **A standalone in-car device** that serves a live dashboard to a phone, with no
-   PC and no phone app (Phase 2 / Phase 3 roadmaps in [`docs/`](docs/)).
+> **Unofficial.** Not affiliated with SAIC, MAXUS or MG. Tested on one car. You use
+> it at your own risk. It does not replace a workshop.
 
-Essentially **read-only**: normal operation transmits nothing but UDS Service 22
-reads and ISO-TP flow control. The one exception is a deliberate, hard-coded
-experiment — `/regen/set` can send Service `2E` (and `10 03` to open a session)
-for the single DID `B480`, range-checked to 0-2. It is there to answer whether
-regen level can be written; the answer turned out to be **no** (the ECU refuses
-the DID), so nothing is ever actually changed on the vehicle. There is no
-general write path, by design.
+## MAXUS 9 Dash, the Android app
+Runs on an Android box or phone and talks to a Bluetooth Classic ELM327. Written in
+Kotlin with no third-party libraries.
 
-## Hardware
+- **Live values:** power, charge, cell voltages with cell numbers, 12 battery
+  modules, motor, regen level, odometer
+- **Fault codes:** read on request, sorted into recent and history, with a meaning
+  for each code checked so far
+- **12 V test:** DC-DC converter, voltage at three places, lowest values, CSV
+  recording
+- **Clear codes:** one or all, behind the guards described below
+- **Updates itself** from this repo's releases, after you press the button
 
-- ELM327 Bluetooth (NEXPEAK NX101 PRO recommended, PIC18F25K80 chip)
-- Windows PC with Bluetooth
-- MAXUS 9 EV in READY state
-- *(Phase 3)* Waveshare ESP32-S3-RS485-CAN for native CAN — TWAI on GPIO15/16,
-  120 Ohm termination jumper at **NC** when tapping the vehicle
+**Install:** download the newest `maxus9-dash-*.apk` from
+[Releases](https://github.com/waivit/Maxus9EV_ODBII/releases), pair the ELM327 in the
+system settings, set the car to READY. Needs Android 8.0 or later. Manual:
+[`docs/android-app.md`](docs/android-app.md).
 
-## Setup
+**Status:** live values, the code scan and the battery modules have been used in the
+car. The 12 V test board and clearing codes have **not** been used in the car yet.
+[`docs/findings/00-hypotheses.md`](docs/findings/00-hypotheses.md) tracks every open claim.
+
+## What was found
+| Finding | How | Note |
+| --- | --- | --- |
+| Where the regen level is stored (`7E3 B480`), and that it cannot be written | scanned about 1,800 values on 33 ECUs at each setting and kept the only one that stepped 0, 1, 2 | [13](docs/findings/13-regen-level-found.md), [14](docs/findings/14-regen-write-attempt.md), [15](docs/findings/15-regen-store-search.md) |
+| The pack current sign is the reverse of what the first notes assumed | switched the air conditioning on and off and watched the direction | [04](docs/findings/04-pack-current-sign-reversed.md) |
+| Two ECUs looked as if they could not report fault codes | raw replies showed lists of 54 and 265 codes overflowing the adapter. Asking only for real faults fixed it | [00, H9](docs/findings/00-hypotheses.md) |
+| What 12 stored codes mean, and that they point to the 12 V supply | matched with the manufacturer's manual for a sister model | [17](docs/findings/17-dtc-meanings.md) |
+| The DC-DC converter's voltage, current and power on the charging unit | size, order and range match the manufacturer's list, and volts × amps equals watts in five scans | [18](docs/findings/18-ccu-dcdc-and-other-ecus.md) |
+
+## Safe by design
+A diagnostic tool can do harm, so the limits are in code, not in instructions.
+
+- **One gate.** Every command passes an allowlist. Anything not listed is refused,
+  including malformed input. Writing, resets and security access are never allowed.
+  (One earlier experiment on the ESP32-S3 did try to write the regen level. The car
+  refused it, see [note 14](docs/findings/14-regen-write-attempt.md).)
+- **Clearing codes** is the app's only write. It needs a one-time permit from a
+  fresh, complete scan on the same connection. The car must identify itself as a
+  MAXUS 9 and the motor must stand still. The old codes are saved first, and the
+  button must be held for two seconds. It is sent once. A new scan decides whether
+  it worked, not the car's "yes".
+- **No VIN.** It is never requested, and VIN-like data is masked in every reply.
+- **Honest screens.** Old values disappear instead of freezing. Unconfirmed values
+  say so. A system that did not answer is never shown as healthy.
+
+Details: [`docs/inspection-safety.md`](docs/inspection-safety.md) (ESP32) and
+[`docs/android-app.md`](docs/android-app.md) (app).
+
+## How the work is done
+Like a lab notebook: **research, hypothesis, test, verdict**. Each round is a numbered
+note in [`docs/findings/`](docs/findings/) with the raw bytes, what they might mean, and
+what is still unproven. Wrong conclusions stay in place with a dated correction.
+
+Unit tests run on bytes captured from the car. They guard against regressions. They do
+not prove anything about the car, so nothing is called confirmed before a test in it.
+
+## How it was built
+I set the goals, made the safety decisions, did every test in the car and judged the
+results. Code and notes were written together with Claude Code, an AI coding
+assistant, and the commit history shows where.
+
+## Values confirmed on the MAXUS 9
+UDS service `22`, 11-bit CAN at 500 kbit/s.
+
+| Value | ECU | DID | Formula |
+| --- | --- | --- | --- |
+| Pack voltage | `7E5` | `B042` | uint16 × 0.25 V |
+| Pack current (+ = out) | `7E5` | `B043` | uint16 × 0.025 − 1000 A |
+| Raw charge (the dash shows about 4 points more) | `7E5` | `B046` | uint16 ÷ 10 % |
+| Highest / lowest cell | `7E5` | `B058` / `B059` | uint16 ÷ 1000 V, third byte = cell number |
+| Highest / lowest temperature | `7E5` | `B056` / `B057` | byte ÷ 2 − 40 °C |
+| Motor speed | `7E3` | `B402` | uint16 − 32767 rpm |
+| Motor temperature | `7E3` | `B405` | byte − 40 °C |
+| Regen level | `7E3` | `B480` | 0 low, 1 medium, 2 high |
+| Odometer | `7E3` | `E101` | uint24 km |
+
+`7E3` is the motor control unit (IMCU), `7E4` the charger with DC-DC (CCU) and `7E5` the
+battery (BMS). They answer on the request ID + 8. Other ECUs use other offsets. The
+full record is in [note 01](docs/findings/01-confirmed-pids.md).
+
+## What is in the repo
+| Folder | Content |
+| --- | --- |
+| [`android/`](android/) | The app. Kotlin, plain Android views, JUnit |
+| [`firmware/`](firmware/) | ESP-IDF projects in C. `poc6_report` is a standalone inspection device: ELM327 to Wi-Fi dashboard and battery report. Its screen is in Thai, for a Thai used-car marketplace. `poc5_s3_can` scans ECUs over native CAN |
+| [`src/`](src/) | Python: reader, scanner, battery dashboard, UDS parser |
+| [`tools/`](tools/) | Compare scans, identify ECUs, collect app statistics |
+| [`docs/`](docs/) | Findings, safety policy, roadmaps |
 
 ```bash
+# Android app: JDK 17 and Android SDK platform 34
+cd android && ./gradlew testDebugUnitTest assembleDebug
+
+# Python tools
 pip install -r requirements.txt
+cd src && python reader.py
 ```
 
-## Tools
+## Privacy
+The app has no account, no adverts and no analytics library. It goes online for two
+things, both on GitHub: to look for a new version, and to download one tiny file once a
+day so that devices in use can be counted. No ID, no VIN and no car data is sent. The
+count can be switched off on the Connection page. As with any website, GitHub sees the
+IP address.
 
-| Tool | Command | Purpose |
-|---|---|---|
-| reader | `cd src && python reader.py` | Read confirmed PIDs + live loop |
-| scanner | `cd src && python scanner.py` | Scan unknown PID ranges, diff snapshots |
-| diag | `cd src && python diag.py` | Battery health dashboard + OK/WARN/ALARM alerts |
-| webdash | `cd src && python webdash.py` | Web dashboard (LAN) — raw hex + ASCII + decoded, auto-refresh |
-| split scan | `python tools/split_scan_log.py <capture>` | Split a native-CAN scan capture into one log per ECU |
-| analyze scan | `python tools/analyze_scan.py ids\|decode\|diff ...` | Identify ECUs, show candidate decodes, **diff two captures** (the regen hunt) |
+## Credits
+- [Open Vehicle Monitoring System](https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3):
+  its MG module was the starting point for many identifiers
+- [OBDb](https://github.com/OBDb): its MG data sets (CC BY-SA 4.0) were used to cross-check
+  identifiers and formulas
+- The MG EV owners' forum, where fault codes are discussed openly
 
-Or use **VSCode Run & Debug** (F5) and select a launch config.
-
-## Discovery loop & findings
-
-This is reverse-engineering work, so it follows a lab-notebook loop:
-**research → hypothesize → test → verify**, and log everything.
-
-- Open questions live in [`docs/findings/00-hypotheses.md`](docs/findings/00-hypotheses.md).
-- Each investigation round is a numbered note built from
-  [`docs/findings/TEMPLATE.md`](docs/findings/TEMPLATE.md).
-- What is already proven — and *how* — is in
-  [`docs/findings/01-confirmed-pids.md`](docs/findings/01-confirmed-pids.md).
-
-The tables below are the quick overview; the finding notes are the deeper record.
-
----
-
-## Confirmed PIDs
-
-| Parameter | Header | PID | Formula | Unit |
-|---|---|---|---|---|
-| Bus Voltage | 7E5 | 22 B0 41 | INT16 * 0.25 | V |
-| Pack Voltage | 7E5 | 22 B0 42 | INT16 * 0.25 | V |
-| Pack Current | 7E5 | 22 B0 43 | INT16 * 0.025 - 1000 | A |
-| Batt Temp High | 7E5 | 22 B0 56 | byte/2 - 40 | °C |
-| Batt Temp Low | 7E5 | 22 B0 57 | byte/2 - 40 | °C |
-| Cell V Max | 7E5 | 22 B0 58 | INT16 * 0.001 | V |
-| Cell V Min | 7E5 | 22 B0 59 | INT16 * 0.001 | V |
-| 12V Battery | 7E3 | 22 01 12 | byte * 1.0 | V |
-| Charge Status | 7E5 | 22 B0 48 | byte (01=Idle, 03=Running) | - |
-| **Regen Level** | **7E3** | **22 B4 80** | **byte: 0=Low, 1=Medium, 2=High** | **-** |
-| Motor Temp | 7E3 | 22 B4 05 | byte - 40 | °C |
-| Motor Speed | 7E3 | 22 B4 02 | INT16 - 0x7FFF | rpm |
-| SOC (Raw) | 7E5 | 22 B0 46 | INT16 / 10 | % |
-
-## ECU Map
-
-```
-Request 7E3 -> Response 7EB  (IMCU - Integrated Motor Control Unit)
-Request 7E4 -> Response 7EC  (CCU  - Central Control Unit / gateway)
-Request 7E5 -> Response 7ED  (BMS  - Battery Management System)
-```
-
-A native-CAN scan found **33 responding ECUs and 1824 readable DIDs**, and the
-request->response offset is *not* always the OBD-standard +8. See
-[`11-native-can-ecu-scan.md`](docs/findings/11-native-can-ecu-scan.md) and
-[`12-ecu-identification-and-bms-structure.md`](docs/findings/12-ecu-identification-and-bms-structure.md).
-
-## Still Unknown
-
-See [`docs/findings/00-hypotheses.md`](docs/findings/00-hypotheses.md) for status and next tests.
-
-| Parameter | Hyp | Notes |
-|---|---|---|
-| SOC | H1 | B046/10 = Raw SOC; dash = Raw + ~4%. Needs one settled low-SOC point to lock. |
-| SOH | H2 | B061/100 = 94.3%, consistent across sessions. Needs a dealer/dash SOH to confirm. |
-| Charge Status | H4 | B048 enum not fully decoded (3 = driving?). |
-
-
-## Protocol
-
-- CAN 11-bit 500kbps (ATSP6)
-- Service 22 (UDS Read by Identifier)
-- Positive response: 62 + DID + data
-- Negative response: 7F + service + NRC
-
-## Next Steps
-
-1. Scan SOC in range B041-B07F on header 7E5
-2. Try ESP32 + TJA1050 passive sniff for regen level CAN frame
-3. Correct SOH formula (raw byte analysis needed)
+## Licence
+[GPL-3.0](LICENSE). You may use, change and share it. If you distribute a changed version,
+publish its source under the same licence.

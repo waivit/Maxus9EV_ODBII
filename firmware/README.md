@@ -64,19 +64,22 @@ idf.py build flash monitor
 ```
 
 ### Use
+The web page and the report are in Thai, because they are made for customers of a
+Thai used-car marketplace. The labels below are translations.
+
 1. Phone joins WiFi `MaxusBridge` (pass `maxus1234`) → open `http://192.168.4.1/`.
-2. Tab **รายงาน** → **สร้างรายงาน**. The dashboard pauses for a few seconds while
+2. Tab **Report** → **Create report**. The dashboard pauses for a few seconds while
    the report set is read fresh.
-3. A preview appears → **บันทึกภาพ** saves `TK-YYMMDD-HHMM.jpg`. The image is a
-   **"รายงานผลการอ่านค่าแบตเตอรี่"**: an A4-proportioned 1414×2000 JPEG
+3. A preview appears → **Save image** saves `TK-YYMMDD-HHMM.jpg`. The image is a
+   **"Battery reading report"**: an A4-proportioned 1414×2000 JPEG
    (~450 KB) with a double frame, the taladkrub shield seal as a faint red
    watermark and as the issuer's stamp, and these sections:
    - **Reference:** report number, car, date and time of the inspection. There is
      no plate or VIN, because the device has neither by design.
    - **Key results:** SOH as a 0–100 numeric bar with no pass/fail bands, then the
      odometer read from the car.
-   - **ความหมายของผล:** the SOH sentence. Its wording changes when SOH could not be
-     read (`อ่านค่าไม่ได้`) or the model has no SOH (`ไม่มีข้อมูล`).
+   - **What the result means:** the SOH sentence. Its wording changes when SOH could not be
+     read ("could not be read") or the model has no SOH ("no data").
    - **Supporting data:** raw SOC, cell spread, max/min cell with index,
      temperature range, pack voltage.
    - **Method:** read-only OBD, profile and firmware.
@@ -86,21 +89,21 @@ idf.py build flash monitor
      odometer. There is no QR, because no public verification page exists yet.
 
    Wording rule (Design, hub 2026-11-19): the report confirms a reading and
-   certifies nothing about the car. The words "รับรอง", "ผ่านการตรวจ" and
-   "มาตรฐาน" stay out of the title and away from the seal. The seal marks the
+   certifies nothing about the car. The Thai words for "certified", "passed
+   inspection" and "standard" stay out of the title and away from the seal. The seal marks the
    issuer only.
 
    The seal shapes are `main/assets/seal.svg`, served at `/seal.svg`. Its Thai
    text is drawn by `report.js`, because an SVG drawn as an image cannot use the
    page's fonts. Fonts are the phone's own (no font files on the device).
-   "ตัวอย่างงานออกแบบ" appears in demo only.
+   The "design sample" mark appears in demo only.
 
    On iPhone you can also long-press the preview to save it. Turn the A/C off
    before generating, so the reading is taken close to rest. The 12-module chart
    is switched off for real reports (`SHOW_MODULES` in `report.js`) until the
    module formula is checked at the car (H7 b/d). Demo always shows it.
 
-**ตัวอย่าง (ไม่ต้องต่อรถ)** renders a sample from canned bytes, with a watermark and
+**Sample (no car needed)** renders a sample from canned bytes, with a watermark and
 no report number. Use it at the desk to check the layout.
 
 ### Report number = time of the inspection
@@ -112,14 +115,14 @@ the board, so swapping boards changes nothing.
   and the board adds +7 h (Thailand has no DST), so the phone's timezone
   setting does not matter.
 - **No report** if that time is earlier than the firmware's build date or more
-  than 5 years after it. The phone shows "ตั้งวันเวลาเป็นอัตโนมัติ". A clock set
+  than 5 years after it. The phone asks for automatic date and time. A clock set
   wrong by hand inside that window cannot be detected.
 - Two reports in the same minute are refused, so the number is not repeated.
   This uses RAM only. Duplicates across boards or reboots are caught by the
   website (hub H-0140).
 
 ### DTC read (H9, testing)
-On the **รายงาน** tab, below the report, **อ่าน DTC** reads the trouble codes
+On the **Report** tab, below the report, **Read DTC** reads the trouble codes
 (read-only, never clears):
 - OBD `03` / `07` / `0A` (stored, pending, permanent), sent functionally on `7DF`,
   so every ECU that answers is listed;
@@ -127,7 +130,7 @@ On the **รายงาน** tab, below the report, **อ่าน DTC** reads 
   failure type and status flags (confirmed, pending, ...).
 
 The result shows codes only, with no descriptions, and **is not on the report
-image**. **บันทึกข้อมูลดิบ (JSON)** saves the raw answers to the phone. The ECU
+image**. **Save raw data (JSON)** saves the raw answers to the phone. The ECU
 list is MAXUS-specific until per-model profiles arrive.
 
 ### Read-only safety gate (from 1.0.0)
@@ -147,14 +150,14 @@ waits 5, 10, 20 and then 30 s between scans (30 s from then on), which keeps the
 phone's WiFi usable at the desk. Plugging in the ELM327 later can therefore take
 up to about 40 s to be found, unless you press the button.
 
-The line under the page shows the state next to the BT dot (กำลังค้นหา…,
-ค้นหาใหม่ใน N วิ, กำลังเชื่อมต่อ…, เชื่อมต่อแล้ว, ไม่ได้เชื่อมต่อ). The
-**เชื่อมต่อ Bluetooth** button starts a scan now and resets the waits. It is
+The line under the page shows the state next to the BT dot (searching…,
+searching again in N s, connecting…, connected, not connected). The
+**Connect Bluetooth** button starts a scan now and resets the waits. It is
 off while connected or while a scan or connect is running, unless that has hung
 for 20 s.
 
 A failed connect or a dropped link is **not retried automatically**. The state
-becomes ไม่ได้เชื่อมต่อ and you press the button. The button only runs the
+becomes "not connected" and you press the button. The button only runs the
 Bluetooth search and connect. It sends nothing to the car.
 
 ### Status LED (onboard, GPIO2 / "D2")

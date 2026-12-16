@@ -11,7 +11,8 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | --- | --- | --- |
 | 0 | Pair the box with the ELM327 | done at the car (user, PIN 1234) |
 | 1 | Live values | at the car 2026-12-16: all 3 boards read (0.5.0). Link stability open (H10) |
-| 2 | Diag: read DTCs on request | at the car 2026-12-16 (0.5.0): all 3 ECUs read completely (H9) |
+| 2 | Diag: read DTCs on request | at the car 2026-12-16 (0.5.0 and 0.6.0): all 3 ECUs read completely (H9) |
+| – | Diag as a table (0.6.1) | desk: unit tests pass, APK builds. Never seen on the box yet |
 | – | App update from inside the app (0.4.0) | desk: rules unit tested, APK builds. Installing never tried on a device |
 | – | 12 V test board, code meanings, stored records (0.6.0) | desk: unit tests pass, APK builds. Car pending (H12–H15) |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
@@ -65,8 +66,9 @@ the next time the app opens. Codes cannot be scanned or cleared while stopped.
 On the Diag and connection pages the app only checks the link every 5 seconds.
 
 The app reads only while it is on the screen. Leaving it closes the Bluetooth
-link. A value that is too old turns into `--`. **Demo** shows made-up values
-without Bluetooth. **Connection** also lists the latest commands and replies.
+link. A value that is too old turns into `--`. **Connection**
+also lists the latest commands and replies. The demo mode was removed in 0.6.1: every
+value on the screen comes from the car.
 
 Gear and vehicle speed are not shown: `B900`, `BA00` and `000D` return nothing
 on this car. Motor speed (`B402`) is shown instead.
@@ -79,7 +81,14 @@ on `7DF`.
   Versions before 0.3.1 sent `FF`, which also returns every
   code not tested yet: 54 from the BMS and 265 from the IMCU on 2026-12-16. The
   ELM327 cannot hold that much (`BUFFER FULL`), so both looked unreadable.
-- Codes are shown in two groups (from 0.5.1). Neither says how serious a fault is.
+- Codes are shown in one table (from 0.6.1): No., Code, ECU, Description, Exist and
+  Mileage. The same code from two ECUs makes two lines. Tap a line to pick it. The
+  buttons under the table then act on that line.
+- **Mileage is always `–` for now.** `19 02` does not return it. The car may keep it
+  in the stored data, whose layout is unknown. The current odometer is not shown
+  instead, because it is not where the fault happened. On a screen narrower than
+  700 dp the column is left out.
+- The table has two groups (from 0.5.1). Neither says how serious a fault is.
   - **Recent:** failing now, failed in this or the previous cycle, or
     asking for the warning lamp (any bit of `87`).
   - **History:** only "confirmed" (`08`) or "failed since last clear" (`20`).
@@ -100,8 +109,9 @@ on `7DF`.
   that nothing can be concluded about it.
 - The scan uses fixed, longest timing (`ATAT0`, `ATST FF`), because the live
   settings may give up too early.
-- **Raw replies** shows the raw replies. The last 50 scans are kept in the app's
-  private storage.
+- **Details** explains the groups and shows the status bytes, the outcome per system
+  and the raw replies. The last 50 scans are kept in the app's private storage.
+  Systems that could not be read are named above the table, not only in Details.
 
 ## Diag: clearing trouble codes
 **This erases data in the car and cannot be undone.** It is not a repair: a code
@@ -136,7 +146,8 @@ problem. The ECU's "yes" (`54`) alone is not enough.
 
 ### First test at the car
 Gear P, READY, ESP32 off. Stop at the first step that fails.
-1. Try the whole flow in **Demo** mode to check the buttons on the box.
+1. Scan, pick a line, press **Clear this code**, then **Cancel**, to check the buttons.
+   Nothing is sent before the box is ticked and the button is held for 2 seconds.
 2. Check the live values (H10), then scan and compare with 2026-11-27 (H9).
 3. Clear **one** historical code: `P1FC1-03` or `U1563-16`.
 4. Switch the car off and on, scan again, and look for new warnings on the dash.

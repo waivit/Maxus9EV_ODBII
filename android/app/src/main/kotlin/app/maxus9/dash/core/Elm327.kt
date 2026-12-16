@@ -2,7 +2,7 @@ package app.maxus9.dash.core
 
 import java.io.IOException
 
-/** Byte link to the adapter: Bluetooth in the car, [DemoLink] at the desk. */
+/** Byte link to the adapter: Bluetooth in the app, a pretend car in the tests. */
 interface Link {
     @Throws(IOException::class) fun write(s: String)
     /** Whatever has arrived, possibly empty. Must not block. */

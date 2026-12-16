@@ -1,6 +1,6 @@
 package app.maxus9.dash.core
 
-/** A pretend ELM327 + car for demo mode and tests. Nothing here touches Bluetooth. */
+/** A pretend ELM327 + car for the tests. */
 open class DemoLink : Link {
     private var out = ""
     private var header = ""

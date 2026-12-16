@@ -40,11 +40,13 @@ import app.maxus9.dash.core.Dtc
 import app.maxus9.dash.core.DtcClearer
 import app.maxus9.dash.core.DtcInfo
 import app.maxus9.dash.core.DtcReply
+import app.maxus9.dash.core.DtcRow
 import app.maxus9.dash.core.DtcScan
 import app.maxus9.dash.core.Exist
 import app.maxus9.dash.core.Extremes
 import app.maxus9.dash.core.Fate
 import app.maxus9.dash.core.FreezeReply
+import app.maxus9.dash.core.Group
 import app.maxus9.dash.core.Module
 import app.maxus9.dash.core.Pid
 import app.maxus9.dash.core.Snapshot
@@ -74,14 +76,17 @@ class MainActivity : Activity() {
     private val moduleViews = mutableListOf<TextView>()
     private var logView: TextView? = null
 
-    private var demo = false
     private var reading = true                 // the user's start/stop choice, kept between runs
     private var board = 0                      // index into BOARDS
     private var page = Page.LIVE
     private var scan: DtcScan? = null
     private var scanNote = ""
     private var scanning = false
-    private var showRaw = false
+    private var details = false                // the part below the code table
+    private var toDetails = false              // scroll there once
+    private var picked: DtcRow? = null         // always a line of [scan]
+    private var diagScroll: ScrollView? = null
+    private var scrollY = 0                    // build() makes a new list: keep its place
     private var scanStep: TextView? = null
     private var target: Target? = null          // set while the confirmation is shown
     private var clearing: Target? = null
@@ -177,8 +182,7 @@ class MainActivity : Activity() {
         abandonScan()
         // Let the screen sleep as usual while nothing is being read.
         val keepOn = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-        if (demo || reading) window.addFlags(keepOn) else window.clearFlags(keepOn)
-        if (demo) { session.start(null); return }
+        if (reading) window.addFlags(keepOn) else window.clearFlags(keepOn)
         if (!reading) { setStatus("Stopped · the ELM327 is free for other apps", MUTED); return }
         val bt = adapter
         when {
@@ -208,7 +212,7 @@ class MainActivity : Activity() {
     }
 
     private fun onPhase(p: Phase, seconds: Int) = when (p) {
-        Phase.LIVE -> if (demo) setStatus("Demo · not values from a car", AMBER) else setStatus("Reading from the car", GREEN)
+        Phase.LIVE -> setStatus("Reading from the car", GREEN)
         Phase.CONNECTING -> setStatus("Connecting to the ELM327…", AMBER)
         Phase.WAITING -> setStatus("Cannot connect · trying again in $seconds s", RED)
         Phase.CAR_SILENT -> setStatus("ELM327 connected, but the car is silent · switch the car to READY", AMBER)
@@ -252,15 +256,17 @@ class MainActivity : Activity() {
     private fun startScan() {
         if (busy || updater.busy) return
         scan = null
-        frozen = null
         cleared = null
-        showRaw = false
+        forgetLines()
         scanning = session.scan()
         scanNote = if (scanning) "Starting the scan…"
-            else if (!reading && !demo) "Stopped · press Start before scanning"
+            else if (!reading) "Stopped · press Start before scanning"
             else "Cannot scan: the ELM327 is not connected"
         build()
     }
+
+    /** The lines on the screen belong to one scan. */
+    private fun forgetLines() { picked = null; frozen = null; details = false; scrollY = 0; diagScroll = null }
 
     private fun abandonScan() {
         if (!busy && target == null) return
@@ -284,7 +290,6 @@ class MainActivity : Activity() {
         val now = Date()
         scanNote = when {
             result == null -> "The connection dropped during the scan · scan again"
-            demo -> "Demo · not a result from a car"
             else -> "Scanned at " + stamp("HH:mm:ss", now) +
                 if (save(result, now)) " · saved on this device" else " · could not be saved"
         }
@@ -321,7 +326,7 @@ class MainActivity : Activity() {
         val ready = permits.filterNotNull()
         scanNote = when {
             ready.isEmpty() || ready.size != permits.size -> "Not cleared · the scan is older than 5 minutes, scan again"
-            !demo && !saveBeforeClear(s, ready) -> "Not cleared · the old codes could not be saved first"
+            !saveBeforeClear(s, ready) -> "Not cleared · the old codes could not be saved first"
             !session.clear(ready) -> "Not cleared · the ELM327 is not connected"
             else -> { clearing = t; "Checking that this is a parked MAXUS 9…" }
         }
@@ -363,13 +368,13 @@ class MainActivity : Activity() {
     private fun onClearDone(r: ClearReport?) {
         val t = clearing ?: return
         clearing = null
+        forgetLines()
         if (r == null) {
             scan = null
             scanNote = "Clearing was interrupted · result unknown, scan again"
         } else {
             cleared = t to r
             scanNote = when {
-                demo -> "Demo · not a result from a car"
                 saveAfterClear(r) -> "The codes before clearing and the result are saved on this device"
                 else -> "The codes before clearing are saved · the result could not be saved"
             }
@@ -396,7 +401,6 @@ class MainActivity : Activity() {
         frozen = l?.let { c to it }
         scanNote = when {
             l == null -> "The connection dropped · try again"
-            demo -> "Demo · not a result from a car"
             saveFreeze(r, c, l) -> "${c.code} read · saved on this device"
             else -> "${c.code} read · could not be saved"
         }
@@ -423,7 +427,7 @@ class MainActivity : Activity() {
         if (recorder.active) {
             stopRecording()
         } else {
-            val name = "12v-" + stamp("yyyyMMdd-HHmmss", Date()) + (if (demo) "-demo" else "") + ".csv"
+            val name = "12v-" + stamp("yyyyMMdd-HHmmss", Date()) + ".csv"
             val header = (listOf("time") + CSV.map { it.name } + "OBD_12V_lowest").joinToString(",")
             recordNote = if (recorder.start(name, header)) "" else "This device does not let the app create the file"
         }
@@ -460,6 +464,8 @@ class MainActivity : Activity() {
     // ------------------------------ screen ------------------------------
 
     private fun build() {
+        diagScroll?.let { scrollY = it.scrollY }
+        diagScroll = null
         logView = null
         scanStep = null
         updateLine = null
@@ -477,17 +483,8 @@ class MainActivity : Activity() {
         val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         status = TextView(this).apply { textSize = 18f; maxLines = 2 }
         bar.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
-        if (!demo) bar.addView(button(if (reading) "Stop" else "Start") { setReading(!reading) }
+        bar.addView(button(if (reading) "Stop" else "Start") { setReading(!reading) }
             .apply { isEnabled = !busy })
-        bar.addView(button(if (demo) "Exit demo" else "Demo") {
-            demo = !demo
-            stopRecording()
-            connect()
-            // Never mix made-up and real results.
-            scan = null; cleared = null; frozen = null; scanNote = ""; recordNote = ""
-            session.extremes.reset()
-            build()
-        })
         for ((p, label) in listOf(Page.LIVE to "Live", Page.DIAG to "Diag", 
             Page.INFO to if (updater.state == Update.AVAILABLE) "Connection · update" else "Connection"))
             bar.addView(button(label) { page = p; target = null; build() }.apply { isEnabled = p != page })
@@ -578,7 +575,7 @@ class MainActivity : Activity() {
         row.addView(recordLine, LinearLayout.LayoutParams(0, -2, 1f))
         row.addView(button("Reset lows") { session.extremes.reset(); recordNote = ""; showValues() })
         row.addView(button(if (recorder.active) "Stop recording" else "Record CSV") { toggleRecording() }
-            .apply { isEnabled = recorder.active || demo || reading })
+            .apply { isEnabled = recorder.active || reading })
         col.addView(row, LinearLayout.LayoutParams(-1, -2))
         return col
     }
@@ -685,26 +682,52 @@ class MainActivity : Activity() {
         TextView(context).apply { text = t; textSize = size; setTextColor(color); setPadding(0, dp(4), 0, dp(4)) }
             .also { addView(it) }
 
+    /** Title and column names stay put, the lines scroll, the buttons stay at the bottom. */
     private fun diagView(): View {
+        val inner = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        target?.let { confirmView(inner, it); return ScrollView(this).apply { addView(inner) } }
+
+        val s = scan
+        val rows = s?.rows().orEmpty()
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val t = target
-        if (t != null) {
-            confirmView(col, t)
-        } else {
-            col.line("Trouble codes are read only when you press Scan · use it while parked · nothing is cleared without your confirmation", MUTED)
-            col.addView(button("Scan codes") { startScan() }.apply { isEnabled = !busy && !updater.busy },
-                LinearLayout.LayoutParams(-2, -2))
-            scanStep = col.line(scanNote, if (demo) AMBER else MUTED)
-            cleared?.let { (asked, r) -> showCleared(col, asked, r) }
-            scan?.let { showScan(col, it) }
-        }
-        return ScrollView(this).apply { addView(col) }
+        val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        top.addView(button("Scan codes") { startScan() }.apply { isEnabled = !busy && !updater.busy })
+        val text = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, 0, 0) }
+        if (s == null) text.line("Trouble codes are read only when you press Scan · use it while parked · " +
+            "nothing is cleared without your confirmation", MUTED)
+        else summary(text, s)
+        scanStep = text.line(scanNote, MUTED)
+        top.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
+        col.addView(top, LinearLayout.LayoutParams(-1, -2))
+        if (rows.isNotEmpty())
+            col.addView(cells(listOf("No.", "Code", "ECU", "Description", "Exist", "Mileage"), Color.WHITE, 15f)
+                .apply { setBackgroundColor(PANEL) }, LinearLayout.LayoutParams(-1, -2))
+
+        cleared?.let { (asked, r) -> showCleared(inner, asked, r) }
+        showRows(inner, rows)
+        val end = inner.childCount
+        if (s != null && details) showDetails(inner, s, rows)
+        val scroll = ScrollView(this).apply { addView(inner) }
+        col.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        if (s != null) col.addView(actions(s), LinearLayout.LayoutParams(-1, -2))
+
+        val jump = toDetails
+        val y = scrollY
+        toDetails = false
+        // Only once the list has its size: before that, scrolling is cut back to 0.
+        scroll.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int) {
+                scroll.removeOnLayoutChangeListener(this)
+                diagScroll = scroll
+                scroll.scrollTo(0, if (jump) inner.getChildAt(end)?.top ?: y else y)
+            }
+        })
+        return col
     }
 
     @SuppressLint("ClickableViewAccessibility")     // holding is the point: a tap must not clear
     private fun confirmView(col: LinearLayout, t: Target) {
         col.line(if (t.all) "Clear all codes" else "Clear this code", Color.WHITE, 24f)
-        if (demo) col.line("Demo · nothing is sent to a car", AMBER)
         for ((r, c) in t.codes) {
             col.line(row(r, c), AMBER, 18f)
             DtcInfo.meaning(r.ecu, c.code)?.let { col.line(it, MUTED) }
@@ -752,7 +775,7 @@ class MainActivity : Activity() {
         }
         for (s in r.steps) col.line("${s.ecu}: ${told(s)}", MUTED)
         if (r.steps.size < t.ecus.size) col.line("Stopped before the remaining systems, because the previous one did not succeed", AMBER)
-        if (showRaw) for (s in r.steps)
+        if (details) for (s in r.steps)
             col.line("${s.ecu} ${s.request} -> ${s.raw}", MUTED, 13f).typeface = Typeface.MONOSPACE
     }
 
@@ -765,62 +788,109 @@ class MainActivity : Activity() {
 
     private fun ask(t: Target) { target = t; build() }
 
-    private fun showScan(col: LinearLayout, s: DtcScan) {
+    /** Above the table: the totals, and every system whose codes are unknown. */
+    private fun summary(col: LinearLayout, s: DtcScan) {
         if (!s.answered) {
             col.line("No system answered · switch the car to READY and scan again", RED, 22f)
-        } else {
-            val found = s.replies.flatMap { it.codes }.filter { it.isProblem }
-            val recent = found.count { it.isRecent }
-            col.line((if (found.isEmpty()) "No fault codes in the systems that answered"
-                else "Recent: $recent · History: ${found.size - recent}") +
-                (if (s.untested > 0) " · not tested yet: ${s.untested}" else ""),
-                if (s.problems > 0) AMBER else Color.WHITE, 22f)
-            if (s.unread.isNotEmpty())
-                col.line("Could not read: " + s.unread.joinToString(", ") { it.name } +
-                    " · so nothing can be said about these systems", AMBER)
+            return
         }
-        if (s.problems > 0) col.line("Exist = is the fault there now? Yes: the latest test failed · No: the latest test passed · " +
-            "Unknown: not tested since the car was started", MUTED)
-        section(col, "Recent", "Found now or recently, have it checked · does not say how serious it is", s, AMBER) { it.isRecent }
-        section(col, "History", "Found in the past, not recently · does not mean it was repaired", s, Color.WHITE) {
-            it.isProblem && !it.isRecent
+        val found = s.replies.flatMap { it.codes }.filter { it.isProblem }
+        val recent = found.count { it.isRecent }
+        col.line((if (found.isEmpty()) "No fault codes in the systems that answered"
+            else "Recent: $recent · History: ${found.size - recent}") +
+            (if (s.untested > 0) " · not tested yet: ${s.untested}" else ""),
+            if (s.problems > 0) AMBER else Color.WHITE, 22f)
+        if (s.unread.isNotEmpty())
+            col.line("Could not read: " + s.unread.joinToString(", ") { it.name } +
+                " · so nothing can be said about these systems", AMBER)
+    }
+
+    /** One table line. A narrow screen has no room for the mileage, which is never known so far. */
+    private fun cells(texts: List<String>, color: Int, size: Float) = LinearLayout(this).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        val roomy = resources.configuration.screenWidthDp >= 700
+        val widths = if (roomy) listOf(44, 108, 68, 0, 96, 84) else listOf(30, 86, 52, 0, 76)
+        for ((w, t) in widths.zip(texts)) addView(TextView(context).apply {
+            text = t
+            textSize = if (roomy) size else size - 3
+            setTextColor(color)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }, if (w == 0) LinearLayout.LayoutParams(0, -2, 1f) else LinearLayout.LayoutParams(dp(w), -2))
+    }
+
+    private fun showRows(col: LinearLayout, rows: List<DtcRow>) {
+        var group: Group? = null
+        for (r in rows) {
+            if (r.group != group) col.line(r.group.title, MUTED, 15f)
+            group = r.group
+            val c = r.dtc
+            val color = when {
+                c.exist == Exist.YES -> RED
+                r.group == Group.RECENT -> AMBER
+                r.group == Group.HISTORY -> Color.WHITE
+                else -> MUTED
+            }
+            val text = DtcInfo.meaning(r.reply.ecu, c.code) ?: "No checked meaning yet, ask a workshop"
+            val line = cells(listOf("${r.no}", c.code, r.ecu, text, c.exist.text, "–"), color, 17f)
+            line.minimumHeight = dp(48)
+            if (c === picked?.dtc) line.setBackgroundColor(PICKED)
+            line.setOnClickListener { pick(r) }
+            col.addView(line, LinearLayout.LayoutParams(-1, -2))
+            frozen?.let { (of, replies) -> if (of === c) showFreeze(col, replies) }
         }
+    }
+
+    private fun pick(r: DtcRow) {
+        if (busy || r.dtc === picked?.dtc) return
+        picked = r
+        frozen = null
+        build()
+    }
+
+    /** The buttons under the table act on the picked line. */
+    private fun actions(s: DtcScan): View {
+        val bar = LinearLayout(this)
         val all = s.clearable.flatMap { r -> r.codes.filter { it.isProblem }.map { r to it } }
-        if (all.isNotEmpty()) col.addView(
-            button("Clear all codes in " + s.clearable.joinToString(", ") { it.name }) { ask(Target(all, true)) }
-                .apply { isEnabled = !busy }, LinearLayout.LayoutParams(-2, -2))
-        section(col, "Not tested yet", "Not a fault", s, MUTED) { !it.isProblem }
+        if (s.problems > 0) {
+            val p = picked?.takeIf { it.dtc.isProblem && it.dtc.bytes != null }
+            bar.addView(button("Stored data") { p?.let { startFreeze(it.reply, it.dtc) } }
+                .apply { isEnabled = p != null && !busy && !updater.busy })
+            bar.addView(button("Clear this code") { p?.let { ask(Target(listOf(it.reply to it.dtc), false)) } }
+                .apply { isEnabled = p != null && !busy && s.clearable.any { it === p.reply } })
+            bar.addView(button("Clear all codes") { ask(Target(all, true)) }.apply { isEnabled = all.isNotEmpty() && !busy })
+        }
+        bar.addView(button(if (details) "Hide details" else "Details") {
+            details = !details
+            if (details) toDetails = true
+            build()
+        })
+        return bar
+    }
+
+    private fun showDetails(col: LinearLayout, s: DtcScan, rows: List<DtcRow>) {
+        col.line("Details", Color.WHITE, 20f)
+        if (s.problems > 0) {
+            col.line("Recent: found now or recently, have it checked · does not say how serious it is", MUTED)
+            col.line("History: found in the past, not recently · does not mean it was repaired", MUTED)
+            col.line("Exist = is the fault there now? Yes: the latest test failed · No: the latest test passed · " +
+                "Unknown: not tested since the car was started", MUTED)
+            col.line("Mileage: the scan does not give the mileage of a code. The car may keep it in the stored data, " +
+                "whose layout is not known yet", MUTED)
+            col.line(DtcInfo.SOURCE, MUTED)
+        }
+        if (s.untested > 0) col.line("Not tested yet: not a fault", MUTED)
+        if (rows.isNotEmpty()) col.line("Status bytes: " +
+            rows.joinToString(" · ") { r -> "${r.no} = " + (r.dtc.status?.let { "%02X".fmt(it) } ?: "none") }, MUTED)
         col.line("Systems asked", Color.WHITE, 18f)
         for (r in s.replies) col.line("${r.name} (${r.ecu}): ${outcome(r)}", MUTED)
-        if (s.problems > 0) col.line(DtcInfo.SOURCE, MUTED)
-        col.addView(button(if (showRaw) "Hide raw replies" else "Raw replies") { showRaw = !showRaw; build() },
-            LinearLayout.LayoutParams(-2, -2))
-        if (showRaw) for (r in s.replies)
+        col.line("Raw replies", Color.WHITE, 18f)
+        for (r in s.replies)
             col.line("${r.ecu} ${r.request} -> ${r.raw}", MUTED, 13f).typeface = Typeface.MONOSPACE
     }
 
     /** "P1D65-01   Exist: No   CCU (2E)" */
     private fun row(r: DtcReply, c: Dtc) = "${c.code}   Exist: ${c.exist.text}   " +
         r.name.substringAfter('(').substringBefore(')') + (c.status?.let { " (%02X)".fmt(it) } ?: "")
-
-    private fun section(col: LinearLayout, title: String, note: String, s: DtcScan, color: Int, pick: (Dtc) -> Boolean) {
-        val rows = s.replies.flatMap { r -> r.codes.filter(pick).map { r to it } }.sortedBy { it.second.urgency }
-        if (rows.isEmpty()) return
-        col.line(title, Color.WHITE, 20f)
-        col.line(note, MUTED, 14f)
-        for ((r, c) in rows) {
-            col.line(row(r, c), if (c.exist == Exist.YES) RED else color, 18f)
-            if (!c.isProblem) continue
-            col.line(DtcInfo.meaning(r.ecu, c.code) ?: "No checked meaning yet, ask a workshop", MUTED)
-            if (c.bytes == null) continue
-            val buttons = LinearLayout(this)
-            buttons.addView(button("Stored data") { startFreeze(r, c) }.apply { isEnabled = !busy && !updater.busy })
-            if (s.clearable.any { it === r })
-                buttons.addView(button("Clear this code") { ask(Target(listOf(r to c), false)) }.apply { isEnabled = !busy })
-            col.addView(buttons)
-            frozen?.let { (of, replies) -> if (of === c) showFreeze(col, replies) }
-        }
-    }
 
     /** The layout is undocumented, so the bytes are shown as they are. */
     private fun showFreeze(col: LinearLayout, l: List<FreezeReply>) {
@@ -888,7 +958,6 @@ class MainActivity : Activity() {
                 val mark = if (d.address == chosen) "✓ " else ""
                 col.addView(button(mark + (d.name ?: "unnamed")) {
                     prefs.edit().putString("device", d.address).apply()
-                    demo = false
                     setReading(true)
                 }, LinearLayout.LayoutParams(-2, -2))
             }
@@ -943,6 +1012,7 @@ class MainActivity : Activity() {
         val BOARDS = listOf(Board.MAIN to "Main", Board.BATTERY to "Battery", Board.DRIVE to "Drive",
             Board.TEST to "12 V test")
         val PANEL = Color.rgb(0x18, 0x1B, 0x20)
+        val PICKED = Color.rgb(0x2A, 0x3B, 0x55)
         val MUTED = Color.rgb(0x9A, 0xA3, 0xAE)
         val GREEN = Color.rgb(0x6F, 0xDC, 0x5A)
         val AMBER = Color.rgb(0xFF, 0xC1, 0x45)

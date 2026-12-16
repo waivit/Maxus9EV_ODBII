@@ -458,6 +458,24 @@ class CoreTest {
             0x2F to Exist.YES, 0x41 to Exist.YES)) assertEquals(want, Dtc("X", st).exist)
         assertFalse("not tested is neither", Dtc("X", 0x50).isRecent)
         assertTrue(Dtc("X", null).isRecent)
+        val rows = s.rows()                             // the table: 13 lines for 12 different codes
+        assertEquals((1..13).toList(), rows.map { it.no })
+        assertEquals(List(7) { Group.RECENT } + List(6) { Group.HISTORY }, rows.map { it.group })
+        assertEquals("P1D65-01 CCU", rows[0].run { "${dtc.code} $ecu" })
+        assertEquals(setOf("IMCU", "BMS"), rows.filter { it.dtc.code == "U1563-16" }.map { it.ecu }.toSet())
+        // The buttons act on the reply and code of the line itself.
+        assertTrue(rows.all { r -> r.reply.codes.any { it === r.dtc } })
+    }
+
+    @Test fun tableKeepsUntestedLast() {
+        val s = scanWith { hdr, cmd -> when {
+            hdr == "7E4" -> "7EC100B5902FF1D6501 7EC21501FC10328AAAA"
+            cmd == "03" -> "7E80443010133"
+            else -> null
+        } }
+        assertEquals(listOf("P0133 OBD RECENT", "P1FC1-03 CCU HISTORY", "P1D65-01 CCU UNTESTED"),
+            s.rows().map { "${it.dtc.code} ${it.ecu} ${it.group}" })
+        assertTrue(scanWith { _, _ -> null }.rows().isEmpty())
     }
 
     // ---- 12 V test board, stored records, meanings ----

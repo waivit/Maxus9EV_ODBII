@@ -49,6 +49,15 @@ class DtcReply(
     val announced: Int? = null,
 )
 
+/** The groups of the code table, in the order shown. */
+enum class Group(val title: String) { RECENT("Recent"), HISTORY("History"), UNTESTED("Not tested yet") }
+
+/** One line of the code table. The same code from two ECUs makes two lines. */
+class DtcRow(val no: Int, val group: Group, val reply: DtcReply, val dtc: Dtc) {
+    /** "Motor (IMCU)" -> "IMCU"; the plain OBD requests name no ECU. */
+    val ecu get() = if ('(' in reply.name) reply.name.substringAfter('(').substringBefore(')') else "OBD"
+}
+
 class DtcScan(val replies: List<DtcReply>, internal val elm: Elm327, internal val at: Long) {
     private val codes = replies.flatMap { it.codes }
     val problems get() = codes.filter { it.isProblem }.map { it.code }.distinct().size
@@ -60,6 +69,12 @@ class DtcScan(val replies: List<DtcReply>, internal val elm: Elm327, internal va
     val clearable get() = replies.filter { r ->
         r.ecu != FUNCTIONAL && r.answer == Answer.OK && r.codes.any { it.isProblem }
     }
+
+    /** Every code, grouped, most urgent first, numbered from 1 across the groups. */
+    fun rows(): List<DtcRow> = replies.flatMap { r -> r.codes.map { r to it } }
+        .map { (r, c) -> Triple(if (c.isRecent) Group.RECENT else if (c.isProblem) Group.HISTORY else Group.UNTESTED, r, c) }
+        .sortedWith(compareBy({ it.first }, { it.third.urgency }))
+        .mapIndexed { i, (g, r, c) -> DtcRow(i + 1, g, r, c) }
 
     companion object { const val FUNCTIONAL = "7DF" }
 }

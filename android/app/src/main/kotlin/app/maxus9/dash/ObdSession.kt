@@ -10,7 +10,6 @@ import android.os.SystemClock
 import app.maxus9.dash.core.Board
 import app.maxus9.dash.core.ClearPermit
 import app.maxus9.dash.core.ClearReport
-import app.maxus9.dash.core.DemoLink
 import app.maxus9.dash.core.Dtc
 import app.maxus9.dash.core.DtcClearer
 import app.maxus9.dash.core.DtcReader
@@ -52,8 +51,7 @@ class ObdSession(
     @Volatile var board = Board.MAIN
     private var lastThread: Thread? = null      // kept after stop(), so a restart waits for it
 
-    /** [device] null = demo mode, which never touches Bluetooth. */
-    fun start(device: BluetoothDevice?) {
+    fun start(device: BluetoothDevice) {
         stop()
         run = Run(device, lastThread).also { lastThread = it.thread; it.thread.start() }
     }
@@ -83,7 +81,7 @@ class ObdSession(
 
     private fun submit(job: Job): Boolean = run?.submit(job) ?: false
 
-    private inner class Run(private val device: BluetoothDevice?, private val previous: Thread?) {
+    private inner class Run(private val device: BluetoothDevice, private val previous: Thread?) {
         @Volatile private var cancelled = false
         @Volatile private var socket: BluetoothSocket? = null
         @Volatile private var ready = false        // adapter initialised on this link
@@ -117,8 +115,7 @@ class ObdSession(
                 while (!cancelled) {
                     phase(Phase.CONNECTING)
                     try {
-                        val link = if (device == null) DemoLink() else connect(device)
-                        read(link) { failures = 0 }
+                        read(connect(device)) { failures = 0 }
                     } catch (e: IOException) {
                         if (!cancelled) log("link: ${e.message}")
                     } catch (e: SecurityException) {
@@ -180,8 +177,7 @@ class ObdSession(
                 post { onSnapshot(snap) }
                 // Ask a sleeping car rarely: it may be off with the box still on.
                 // The test board keeps watching: the adapter's own voltage still works.
-                val pause = if (shown == Board.IDLE || (ok == 0 && shown != Board.TEST)) 5000
-                    else if (device == null) 300 else 50
+                val pause = if (shown == Board.IDLE || (ok == 0 && shown != Board.TEST)) 5000 else 50
                 val until = SystemClock.elapsedRealtime() + pause
                 while (job == null && board == shown &&
                     SystemClock.elapsedRealtime() < until) Thread.sleep(50)

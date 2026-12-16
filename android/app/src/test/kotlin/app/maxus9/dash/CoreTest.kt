@@ -467,6 +467,15 @@ class CoreTest {
         assertTrue(rows.all { r -> r.reply.codes.any { it === r.dtc } })
     }
 
+    /** Raw value and dash side by side at the car: 2026-07-17, 2026-08-14, 2026-12-16. */
+    @Test fun chargeAsOnTheDash() {
+        for ((raw, dash) in listOf(45.2 to 49, 47.7 to 51, 48.2 to 52, 75.2 to 80)) {
+            assertEquals(dash, DashSoc(raw).percent); assertTrue(DashSoc(raw).compared)
+        }
+        for (raw in listOf(0.0, 20.0, 44.9, 76.1, 100.0)) assertFalse(DashSoc(raw).compared)
+        assertEquals(100, DashSoc(100.0).percent)
+    }
+
     @Test fun tableKeepsUntestedLast() {
         val s = scanWith { hdr, cmd -> when {
             hdr == "7E4" -> "7EC100B5902FF1D6501 7EC21501FC10328AAAA"

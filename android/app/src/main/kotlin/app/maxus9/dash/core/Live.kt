@@ -115,6 +115,7 @@ class Snapshot(
     }
 
     /** + = the pack is supplying power, - = charging / regen. */
+    val dashSoc get() = this[Pid.SOC]?.let(::DashSoc)
     val powerKw get() = pair(Pid.PACK_V, Pid.CURRENT)?.let { it.first * it.second / 1000 }
     val spreadMv get() = pair(Pid.CELL_MAX, Pid.CELL_MIN)
         ?.let { (it.first - it.second) * 1000 }?.takeIf { it >= -0.5 }
@@ -203,4 +204,14 @@ class LiveReader(
             Board.DRIVE to listOf(listOf(Pid.REGEN), listOf(Pid.MOTOR_TEMP), listOf(Pid.ODOMETER)),
         )
     }
+}
+
+/**
+ * The charge as the dash shows it, estimated from the raw value of the BMS. Fitted
+ * to four pairs read on one car: docs/findings/08-soc-b046-live.md.
+ */
+class DashSoc(val raw: Double) {
+    val percent = Math.round(1.033 * raw + 2.0).toInt().coerceIn(0, 100)
+    /** False outside the range that was compared with a dash. */
+    val compared = raw in 45.0..76.0
 }

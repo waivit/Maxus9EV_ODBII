@@ -265,7 +265,7 @@ class MainActivity : Activity() {
         forgetLines()
         scanning = session.scan()
         scanNote = if (scanning) "Starting the scan…"
-            else if (!reading) "Stopped · press Start before scanning"
+            else if (!reading) "Stopped · press Read before scanning"
             else "Cannot scan: the ELM327 is not connected"
         build()
     }
@@ -496,7 +496,7 @@ class MainActivity : Activity() {
             Page.INFO to if (updater.state == Update.AVAILABLE) "Connection · update" else "Connection"))
             bar.addView(button(label) { page = p; target = null; build() }.apply { isEnabled = p != page })
         // Kept apart from the page buttons, so it is not hit by mistake.
-        bar.addView(button(if (reading) "Stop" else "Start") { setReading(!reading) }.apply { isEnabled = !busy },
+        bar.addView(button(if (reading) "Stop" else "Read") { setReading(!reading) }.apply { isEnabled = !busy },
             LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(14) })
         root.addView(bar, LinearLayout.LayoutParams(-1, -2))
         val body = when (page) {
@@ -681,8 +681,11 @@ class MainActivity : Activity() {
             else -> unit("−%.1f".fmt(-it), if (turning) "kW regen" else "kW charging")
         } }, if ((kw ?: 0.0) < -0.05) GREEN else Color.WHITE)
         powerBar?.value = kw
-        set(T_SOC, s?.get(Pid.SOC)?.let { unit("%.1f".fmt(it), "%") })
-        socBar?.value = s?.get(Pid.SOC)
+        val soc = s?.dashSoc
+        set(T_SOC, soc?.let { unit((if (it.compared) "" else "~") + it.percent, "%") })
+        tiles[T_SOC]?.name?.text = T_SOC + (if (phone()) "" else " · as on the dash, estimated") +
+            (soc?.let { " · raw %.1f %%".fmt(it.raw) } ?: "")
+        socBar?.value = soc?.percent?.toDouble()
         set(T_RPM, s?.get(Pid.MOTOR_RPM)?.let { "%,.0f rpm".fmt(it) })
         set(T_AMP, s?.get(Pid.CURRENT)?.let { "%.1f A".fmt(it) })
         set(T_VOLT, s?.get(Pid.PACK_V)?.let { "%.1f V".fmt(it) })
@@ -1044,7 +1047,7 @@ class MainActivity : Activity() {
         const val INTRO = "Trouble codes are read only when you press Scan · use it while parked · " +
             "nothing is cleared without your confirmation"
         const val T_POWER = "Power"
-        const val T_SOC = "Charge (raw SOC)"
+        const val T_SOC = "Charge"
         const val T_RPM = "Motor speed"
         const val T_AMP = "Current (+ = out)"
         const val T_VOLT = "Pack voltage"

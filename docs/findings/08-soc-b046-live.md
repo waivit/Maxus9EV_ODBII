@@ -115,3 +115,27 @@ the car **settled**, and the picture is now clean:
 = Raw + ~4 %. The ÷10 error was never the formula — it was one stale post-charge
 sample. Remaining work: one settled **low-SOC (~20–30 %)** point to lock
 offset-vs-linear, then apply to the dashboard.
+
+---
+
+## Follow-up (2026-12-16): two more points, while charging at 3 kW
+
+Photos of the app and the dash in one frame, app before 0.6.2:
+
+| Raw (`B046` ÷ 10) | Dash | `1.033 × raw + 2.0`, rounded |
+| --- | --- | --- |
+| 45.2 (earlier) | 49 % | 48.7 -> 49 |
+| 47.7 | 51 % | 51.3 -> 51 |
+| 48.2 | 52 % | 51.8 -> 52 |
+| 75.2 (earlier) | 80 % | 79.7 -> 80 |
+
+- The gain is the one from 2026-08-14. The offset moved from 2.3 to 2.0: if the dash
+  rounds, only 1.82 to 2.23 fits all four points, and 2.0 is about the middle.
+- If the dash cuts off instead of rounding, an offset of 2.5 gives the same numbers.
+- The formula was fitted to these points, so their match is no independent check.
+- In the same photos: 400.3 / 401.0 V against 400 / 401 V on the dash, and
+  -7.6 / -7.8 A against -8 A, with the same sign while charging.
+
+**Verdict:** good enough to show from raw 45 to 76, marked as an estimate (app 0.6.3).
+Below and above that it is an extrapolation. Next: a point near 20-30 % and one
+near full.

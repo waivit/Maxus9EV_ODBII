@@ -48,6 +48,11 @@ On Main the power bar goes right for power out and left, in green, for regen or
 charging (from 0.6.2). Its scale is fixed at −60 to 180 kW. Beyond that the bar is
 full, but the number stays right.
 
+The charge is shown as on the dash (from 0.6.3). It is an **estimate** from the raw
+SOC, `1.033 × raw + 2.0`, rounded, fitted to four readings on one car (note 08). The
+raw value is in the title of the tile. A `~` marks raw values below 45 or above 76,
+which were never compared with a dash.
+
 Only the values of the board on the screen are read. The module values use the MG
 formulas, are **not confirmed on this car** (H7) and the screen says so. The car
 gives two voltages per module, not one per cell. Torque follows driving, but its
@@ -65,7 +70,7 @@ except the OBD one is **unconfirmed on this car** (H13–H15).
 - **Record CSV** writes one row per round to `Download/MAXUS9/` on the box. Leaving
   the board or the app stops it. The file holds no VIN.
 
-**Stop / Start** stops or starts reading. Stopping closes the Bluetooth link,
+**Stop / Read** stops or starts reading (the button was called Start before 0.6.3). Stopping closes the Bluetooth link,
 so another app can use the ELM327, and lets the screen sleep. The choice is kept
 the next time the app opens. Codes cannot be scanned or cleared while stopped.
 On the Diag and connection pages the app only checks the link every 5 seconds.

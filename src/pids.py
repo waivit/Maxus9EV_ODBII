@@ -7,7 +7,7 @@ ECU mapping (names corrected 2026-08-21 from the ECUs' own ISO 14229
 identification DIDs - see docs/findings/12-ecu-identification-and-bms-structure.md):
   Request 7E3 -> Response 7EB  (IMCU - Integrated Motor Control Unit; was "VCU",
                                 a name inherited from the MG cross-reference)
-  Request 7E4 -> Response 7EC  (CCU  - Central Control Unit / gateway)
+  Request 7E4 -> Response 7EC  (CCU  - Combined Charging Unit: charger + DC/DC)
   Request 7E5 -> Response 7ED  (BMS  - Battery Management System)
 
 A native-CAN scan found 33 responding ECUs and 1824 readable DIDs in total
@@ -251,7 +251,7 @@ NOT_AVAILABLE = [
 # decoded number is meaningless and must be filtered rather than displayed
 # (notes 10 and 12).
 SENTINELS = {
-    "B045": "3FFF",      # "resistance" - decodes to an absurd 8191.5 ohm
+    "B045": "3FFF",      # probably HV insulation resistance at full scale, 8191.5 kOhm (H14, note 18)
     "B0CE": "FFFE",      # "BMS range"
     "B074": "FFFFFFFE",
     "B0BD": "FFFE",

@@ -116,3 +116,14 @@ diff cannot confirm it; it would need corroboration from a reference.
 3. Identify the unnamed modules by operating a specific feature (a door, a seat)
    between two scans and seeing which address changes.
 4. Surface the sensor/cell index bytes on the dashboard instead of discarding them.
+
+---
+
+## Correction (2026-12-16)
+Three readings above were wrong. Notes 17 and 18 have the evidence.
+- **`7E4` CCU** is the *Combined Charging Unit* (on-board charger and DC/DC), not a
+  "central control unit". The MIFA 9 handbook names it in its fuse list.
+- **`704`** is most likely the *body domain unit* (lamps and locks, three LIN buses),
+  not a "battery disconnect unit".
+- **`B045`** is probably the HV insulation resistance at the top of its scale
+  (8191.5 kΩ), not a sentinel.

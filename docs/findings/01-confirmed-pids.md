@@ -17,7 +17,7 @@ Decoded each positive payload into a physical value.
 
 ```
 Request 7E3 -> Response 7EB   (IMCU - Integrated Motor Control Unit)
-Request 7E4 -> Response 7EC   (CCU  - Central Control Unit / gateway)
+Request 7E4 -> Response 7EC   (CCU  - Combined Charging Unit: charger + DC/DC, note 17)
 Request 7E5 -> Response 7ED   (BMS  - Battery Management System)
 ```
 
@@ -41,7 +41,7 @@ Mirror of `src/pids.py` `CONFIRMED`. `INT16` = `(b[0]*256)+b[1]`.
 | --- | --- | --- | --- | --- | --- |
 | Bus Voltage | 7E5 | `22 B0 41` | INT16 × 0.25 | V | HV battery bus voltage |
 | Pack Voltage | 7E5 | `22 B0 42` | INT16 × 0.25 | V | HV battery pack voltage |
-| Pack Current | 7E5 | `22 B0 43` | INT16 × 0.025 − 1000 | A | + = charging, − = discharging |
+| Pack Current | 7E5 | `22 B0 43` | INT16 × 0.025 − 1000 | A | + = discharging, − = charging (corrected, note 04) |
 | Batt Temp High | 7E5 | `22 B0 56` | b[0] / 2 − 40 | °C | |
 | Batt Temp Low | 7E5 | `22 B0 57` | b[0] / 2 − 40 | °C | |
 | Cell Voltage Max | 7E5 | `22 B0 58` | INT16 × 0.001 | V | |

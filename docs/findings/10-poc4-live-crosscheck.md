@@ -120,3 +120,10 @@ MAXUS* (the `--` list) vs *sentinel* (`B045`, `B0CE`).
 3. **Prune the table:** consider removing the 10 dead DIDs and the 2 sentinels from
    the poll to speed up the cycle (or move them to a hidden "raw" tab).
 4. **SOH confirmation:** obtain a dealer/dash SOH % to validate `B061/100`.
+
+---
+
+## Correction (2026-12-16)
+`B045` was called a sentinel here because 8191.5 **ohm** is absurd for a pack. It is
+probably the HV insulation resistance in **kilo-ohm**, at the top of its scale, which
+is a good value (H14, note 18).

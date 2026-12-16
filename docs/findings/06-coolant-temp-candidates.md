@@ -40,7 +40,7 @@ coincidental byte values. The discriminator must be dynamic: the coolant/loop te
 is the value that **rises under thermal load**.
 
 **System-level note:** this capture is **BMS-only (7E5)**, so any temperature here
-belongs to the **battery cooling loop**. An EV "radiator" (หม้อน้ำ) usually refers to
+belongs to the **battery cooling loop**. An EV "radiator" usually refers to
 the **motor / inverter cooling loop**, which most likely lives on the **VCU (7E3)** —
 a header not covered by this capture.
 

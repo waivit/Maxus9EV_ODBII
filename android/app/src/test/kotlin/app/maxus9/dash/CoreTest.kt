@@ -89,7 +89,7 @@ class CoreTest {
     @Test fun liveValues() {
         val r = Rig(DemoLink())
         r.elm.init()
-        repeat(LiveReader.SLOW.size) { assertTrue(r.live.cycle() > 0) }
+        repeat(LiveReader.SLOW.getValue(Board.MAIN).size) { assertTrue(r.live.cycle() > 0) }
         val s = r.live.snapshot()
         assertEquals(402.0, s[Pid.PACK_V]!!, 1e-6)
         assertEquals(50.8, s[Pid.SOC]!!, 1e-6)
@@ -105,6 +105,36 @@ class CoreTest {
         r.now += 30_000
         assertNull(r.live.snapshot()[Pid.SOC])
         assertNull("an old copy must go stale too", s[Pid.SOC])
+    }
+
+    @Test fun eachBoardReadsOnlyItsOwnValues() {
+        fun dids(b: Board, cycles: Int): Pair<Set<String>, Snapshot> {
+            val r = Rig(DemoLink()); r.elm.init()
+            repeat(cycles) { assertTrue(r.live.cycle(b) > 0) }
+            assertTrue(r.link.sent.all(SafetyGate::allowed))
+            return r.link.sent.filter { it.startsWith("22") }.map { it.drop(3).replace(" ", "") }.toSet() to r.live.snapshot()
+        }
+        val (bat, s) = dids(Board.BATTERY, 4)
+        assertEquals(Module.DIDS.toSet() + setOf("B058", "B059"), bat)
+        assertEquals(0x67, s.cellNumber(Pid.CELL_MAX)); assertEquals(0x25, s.cellNumber(Pid.CELL_MIN))
+        assertTrue(Module.DIDS.indices.all { s.module(it) != null })
+        val (drive, d) = dids(Board.DRIVE, 3)
+        assertEquals(setOf("B043", "B042", "B402", "B401", "B480", "B405", "E101"), drive)
+        assertEquals(1.0, d[Pid.REGEN]!!, 0.0); assertEquals(48.0, d[Pid.MOTOR_TEMP]!!, 0.0)
+        assertEquals(68360.0, d[Pid.ODOMETER]!!, 0.0)
+        assertEquals(setOf("B042"), dids(Board.IDLE, 3).first)
+    }
+
+    @Test fun moduleDecoding() {
+        // Captured at the car (notes 11): B001 = 3.600 / 3.607 V, 33.5 / 33.0 C with the MG formulas.
+        val m = Module.decode(intArrayOf(0x14, 0x50, 0x14, 0x5E, 0x93, 0x92, 0xA6))!!
+        assertEquals(3.600, m.v1, 1e-9); assertEquals(3.607, m.v2, 1e-9)
+        assertEquals(33.5, m.t1, 1e-9); assertEquals(33.0, m.t2, 1e-9)
+        assertNull(Module.decode(intArrayOf(0x14, 0x50, 0x14, 0x5E, 0x93)))
+        assertNull(Module.decode(IntArray(7) { 0xFF })); assertNull(Module.decode(IntArray(7)))
+        val r = Rig(DemoLink()); r.elm.init(); repeat(4) { r.live.cycle(Board.BATTERY) }
+        val s = r.live.snapshot(); r.now += 31_000
+        assertNull("old values must disappear", s.module(0))
     }
 
     @Test fun currentSign() {

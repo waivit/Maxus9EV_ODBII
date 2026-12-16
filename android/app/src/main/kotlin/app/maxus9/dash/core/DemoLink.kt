@@ -36,7 +36,7 @@ open class DemoLink : Link {
         val did = cmd.drop(3).replace(" ", "")
         val data = data(did) ?: return "NO DATA"
         val rx = "%03X".format(header.toInt(16) + 8)
-        return "%s%02X62%s%s".format(rx, 3 + data.length / 2, did, data)
+        return frames(rx, "62$did$data")
     }
 
     protected open fun data(did: String): String? = when (did) {
@@ -51,6 +51,11 @@ open class DemoLink : Link {
         "B056" -> "8A06"
         "B057" -> "890B"
         "0112" -> "0E"
+        "B401" -> "%04X".format(if (parked) 32767 else (32767 + 120 * kotlin.math.sin(tick / 6.0)).toInt())
+        "B405" -> "58"
+        "B480" -> "01"
+        "E101" -> "010B08"
+        in Module.DIDS -> Module.DIDS.indexOf(did).let { "%04X%04X8B8AA0".format(5446 + it % 3, 5442 - it % 4) }
         else -> null
     }
 
@@ -59,12 +64,13 @@ open class DemoLink : Link {
             "D5631628", "E0014250", "E0024250", "E0054150")
 
         /** CCU reply to 19 02 FF, as ISO-TP frames. */
-        fun codeList(codes: List<String>): String {
-            val msg = "5902FF" + codes.joinToString("")
+        fun codeList(codes: List<String>) = frames("7EC", "5902FF" + codes.joinToString(""))
+
+        private fun frames(rx: String, msg: String): String {
             val size = msg.length / 2
-            if (size <= 7) return "7EC%02X%s".format(size, msg)
-            val rest = msg.drop(12).chunked(14).mapIndexed { i, s -> "7EC2%X%s".format((i + 1) % 16, s.padEnd(14, 'A')) }
-            return (listOf("7EC1%03X%s".format(size, msg.take(12))) + rest).joinToString("\r")
+            if (size <= 7) return "%s%02X%s".format(rx, size, msg)
+            val rest = msg.drop(12).chunked(14).mapIndexed { i, s -> "%s2%X%s".format(rx, (i + 1) % 16, s.padEnd(14, 'A')) }
+            return (listOf("%s1%03X%s".format(rx, size, msg.take(12))) + rest).joinToString("\r")
         }
 
         /** The 8 codes read at the car on 2026-11-27, rebuilt as frames from the screenshot. */

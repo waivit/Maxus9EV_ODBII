@@ -7,6 +7,7 @@ import android.bluetooth.BluetoothSocket
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import app.maxus9.dash.core.Board
 import app.maxus9.dash.core.ClearPermit
 import app.maxus9.dash.core.ClearReport
 import app.maxus9.dash.core.DemoLink
@@ -20,7 +21,7 @@ import app.maxus9.dash.core.Snapshot
 import java.io.IOException
 import java.util.UUID
 
-enum class Phase { STOPPED, CONNECTING, WAITING, CAR_SILENT, LIVE }
+enum class Phase { CONNECTING, WAITING, CAR_SILENT, LIVE }
 
 /**
  * Owns the adapter link while the screen is visible. One worker thread per
@@ -37,6 +38,8 @@ class ObdSession(
 ) {
     private val main = Handler(Looper.getMainLooper())
     private var run: Run? = null
+    /** What to read. The worker notices a change within 50 ms. */
+    @Volatile var board = Board.MAIN
     private var lastThread: Thread? = null      // kept after stop(), so a restart waits for it
 
     /** [device] null = demo mode, which never touches Bluetooth. */
@@ -155,15 +158,17 @@ class ObdSession(
                     clearWanted = null
                     post { onClearDone(report) }
                 }
-                val ok = live.cycle()
+                val shown = board
+                val ok = live.cycle(shown)
                 val snap = live.snapshot()
                 if (ok > 0) onLive()
                 phase(if (ok > 0) Phase.LIVE else Phase.CAR_SILENT)
                 post { onSnapshot(snap) }
                 // Ask a sleeping car rarely: it may be off with the box still on.
-                val pause = if (ok == 0) 5000 else if (device == null) 300 else 50
+                val pause = if (ok == 0 || shown == Board.IDLE) 5000 else if (device == null) 300 else 50
                 val until = SystemClock.elapsedRealtime() + pause
-                while (!scanWanted && clearWanted == null && SystemClock.elapsedRealtime() < until) Thread.sleep(50)
+                while (!scanWanted && clearWanted == null && board == shown &&
+                    SystemClock.elapsedRealtime() < until) Thread.sleep(50)
             }
         }
     }

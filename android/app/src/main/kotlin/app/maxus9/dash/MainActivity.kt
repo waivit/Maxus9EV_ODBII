@@ -31,6 +31,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import app.maxus9.dash.core.Answer
+import app.maxus9.dash.core.Board
 import app.maxus9.dash.core.ClearPermit
 import app.maxus9.dash.core.ClearReport
 import app.maxus9.dash.core.ClearResult
@@ -40,6 +41,7 @@ import app.maxus9.dash.core.DtcClearer
 import app.maxus9.dash.core.DtcReply
 import app.maxus9.dash.core.DtcScan
 import app.maxus9.dash.core.Fate
+import app.maxus9.dash.core.Module
 import app.maxus9.dash.core.Pid
 import app.maxus9.dash.core.Snapshot
 import org.json.JSONArray
@@ -65,9 +67,12 @@ class MainActivity : Activity() {
     private var updateLine: TextView? = null
     private var updateShown = Update.IDLE
     private val tiles = LinkedHashMap<String, Tile>()
+    private val moduleViews = mutableListOf<TextView>()
     private var logView: TextView? = null
 
     private var demo = false
+    private var reading = true                 // the user's start/stop choice, kept between runs
+    private var board = 0                      // index into BOARDS
     private var page = Page.LIVE
     private var scan: DtcScan? = null
     private var scanNote = ""
@@ -102,7 +107,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        reading = prefs.getBoolean("reading", true)
+        board = prefs.getInt("board", 0).coerceIn(BOARDS.indices)
         session = ObdSession(::onPhase, ::onSnapshot, ::onScanStep, ::onScanDone, ::onClearDone) { line ->
             runOnUiThread { addLog(line) }
         }
@@ -154,7 +160,11 @@ class MainActivity : Activity() {
         snapshot = null
         showValues()
         abandonScan()
+        // Let the screen sleep as usual while nothing is being read.
+        val keepOn = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        if (demo || reading) window.addFlags(keepOn) else window.clearFlags(keepOn)
         if (demo) { session.start(null); return }
+        if (!reading) { setStatus("หยุดอ่านอยู่ · ELM327 ว่างให้ app อื่นใช้ได้", MUTED); return }
         val bt = adapter
         when {
             bt == null -> setStatus("กล่องนี้ไม่มี Bluetooth ให้ app ใช้", RED)
@@ -163,6 +173,14 @@ class MainActivity : Activity() {
             else -> chosenDevice(bt)?.let(session::start)
                 ?: setStatus("ยังไม่ได้เลือก ELM327 · เปิดหน้า การเชื่อมต่อ", RED)
         }
+    }
+
+    private fun setReading(on: Boolean) {
+        if (scanning || clearing != null) return
+        reading = on
+        prefs.edit().putBoolean("reading", on).apply()
+        connect()
+        build()
     }
 
     /** The saved adapter, else the only paired device that looks like one. */
@@ -179,7 +197,6 @@ class MainActivity : Activity() {
         Phase.CONNECTING -> setStatus("กำลังเชื่อมต่อ ELM327…", AMBER)
         Phase.WAITING -> setStatus("เชื่อมต่อไม่ได้ · ลองใหม่ใน $seconds วิ", RED)
         Phase.CAR_SILENT -> setStatus("ต่อ ELM327 ได้ แต่รถไม่ตอบ · เปิดรถให้เป็น READY", AMBER)
-        Phase.STOPPED -> Unit
     }.also { if (p == Phase.WAITING) { snapshot = null; showValues() } }
 
     private fun onSnapshot(s: Snapshot) { snapshot = s; showValues() }
@@ -223,7 +240,9 @@ class MainActivity : Activity() {
         cleared = null
         showRaw = false
         scanning = session.scan()
-        scanNote = if (scanning) "กำลังเริ่มสแกน…" else "ยังไม่ได้ต่อ ELM327 จึงสแกนไม่ได้"
+        scanNote = if (scanning) "กำลังเริ่มสแกน…"
+            else if (!reading && !demo) "หยุดอ่านอยู่ · กด เริ่มอ่าน ก่อนสแกน"
+            else "ยังไม่ได้ต่อ ELM327 จึงสแกนไม่ได้"
         build()
     }
 
@@ -363,6 +382,8 @@ class MainActivity : Activity() {
         scanStep = null
         updateLine = null
         tiles.clear()
+        moduleViews.clear()
+        session.board = if (page == Page.LIVE) BOARDS[board].first else Board.IDLE
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.BLACK)
@@ -372,6 +393,8 @@ class MainActivity : Activity() {
         val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         status = TextView(this).apply { textSize = 18f; maxLines = 2 }
         bar.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
+        if (!demo) bar.addView(button(if (reading) "หยุดอ่าน" else "เริ่มอ่าน") { setReading(!reading) }
+            .apply { isEnabled = !scanning && clearing == null })
         bar.addView(button(if (demo) "ปิดตัวอย่าง" else "ตัวอย่าง") {
             demo = !demo
             connect()
@@ -393,11 +416,41 @@ class MainActivity : Activity() {
         showValues()
     }
 
+    /** The current board, with tabs. Swiping left or right changes it too. */
     private fun liveView(): View {
-        val c = resources.configuration
-        val columns = if (c.screenWidthDp >= c.screenHeightDp) 3 else 2
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val body = when (BOARDS[board].first) {
+            Board.BATTERY -> batteryView()
+            Board.DRIVE -> grid(DRIVE_TILES)
+            else -> grid(TILES)
+        }
+        col.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
+        val tabs = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        for ((i, b) in BOARDS.withIndex()) tabs.addView(TextView(this).apply {
+            text = (if (i == board) "●  " else "○  ") + b.second
+            textSize = 16f
+            gravity = Gravity.CENTER
+            minHeight = dp(40)
+            setPadding(dp(18), 0, dp(18), 0)
+            setTextColor(if (i == board) Color.WHITE else MUTED)
+            setOnClickListener { showBoard(i) }
+        })
+        col.addView(tabs, LinearLayout.LayoutParams(-1, -2))
+        return SwipeFrame(this) { step -> showBoard(board + step) }.apply { addView(col) }
+    }
+
+    private fun showBoard(i: Int) {
+        if (i == board || i !in BOARDS.indices) return
+        board = i
+        prefs.edit().putInt("board", i).apply()
+        build()
+    }
+
+    private fun wide() = resources.configuration.let { it.screenWidthDp >= it.screenHeightDp }
+
+    private fun grid(keys: List<String>): LinearLayout {
         val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        for (row in TILES.chunked(columns)) {
+        for (row in keys.chunked(if (wide()) 3 else 2)) {
             val line = LinearLayout(this)
             for (key in row) line.addView(tile(key), LinearLayout.LayoutParams(0, -1, 1f).margin())
             grid.addView(line, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -405,11 +458,36 @@ class MainActivity : Activity() {
         return grid
     }
 
+    private fun batteryView(): View {
+        val columns = if (wide()) 4 else 2
+        val rows = Module.DIDS.indices.chunked(columns)
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val top = LinearLayout(this)
+        for (key in listOf(T_CELL_MAX, T_CELL_MIN, T_SPREAD))
+            top.addView(tile(key), LinearLayout.LayoutParams(0, -1, 1f).margin())
+        col.addView(top, LinearLayout.LayoutParams(-1, 0, 1.6f))
+        col.line("ค่ารายโมดูล · ทดลอง ยังไม่ยืนยันสูตรกับรถคันนี้", AMBER, 14f)
+        for (row in rows) {
+            val line = LinearLayout(this)
+            for (i in row) line.addView(TextView(this).apply {
+                textSize = 15f
+                maxLines = 2
+                gravity = Gravity.CENTER
+                background = panel()
+                moduleViews += this
+            }, LinearLayout.LayoutParams(0, -1, 1f).margin())
+            col.addView(line, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+        return col
+    }
+
+    private fun panel() = GradientDrawable().apply { setColor(PANEL); cornerRadius = dp(10).toFloat() }
+
     private fun tile(key: String): View {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = GradientDrawable().apply { setColor(PANEL); cornerRadius = dp(10).toFloat() }
+            background = panel()
         }
         val name = TextView(this).apply { text = key; textSize = 16f; setTextColor(MUTED); maxLines = 1 }
         val value = TextView(this).apply {
@@ -443,6 +521,20 @@ class MainActivity : Activity() {
         set(T_SPREAD, s?.spreadMv?.let { "%.0f mV".fmt(abs(it)) })
         set(T_SOH, s?.get(Pid.SOH)?.let { "%.1f %%".fmt(it) })
         set(T_AUX, s?.get(Pid.AUX_12V)?.let { "%.0f V".fmt(it) })
+        for ((key, pid) in listOf(T_CELL_MAX to Pid.CELL_MAX, T_CELL_MIN to Pid.CELL_MIN)) {
+            set(key, s?.get(pid)?.let { "%.3f V".fmt(it) })
+            tiles[key]?.name?.text = key + (s?.cellNumber(pid)?.let { " · เซลล์ #$it" } ?: "")
+        }
+        set(T_TORQUE, s?.get(Pid.TORQUE)?.let { "%.0f".fmt(it) })
+        set(T_MOTOR_TEMP, s?.get(Pid.MOTOR_TEMP)?.let { "%.0f °C".fmt(it) })
+        set(T_REGEN, s?.get(Pid.REGEN)?.let { listOf("Low", "Medium", "High")[it.toInt()] })
+        set(T_ODO, s?.get(Pid.ODOMETER)?.let { "%,.0f km".fmt(it) })
+        for ((i, v) in moduleViews.withIndex()) {
+            val m = s?.module(i)
+            v.text = "โมดูล ${i + 1}  " + (m?.let {
+                "%.3f / %.3f V\n%.1f / %.1f °C".fmt(it.v1, it.v2, it.t1, it.t2) } ?: "--")
+            v.setTextColor(if (m == null) MUTED else Color.WHITE)
+        }
     }
 
     private fun set(key: String, text: String?, color: Int = Color.WHITE) {
@@ -614,7 +706,7 @@ class MainActivity : Activity() {
                 col.addView(button(mark + (d.name ?: "ไม่มีชื่อ")) {
                     prefs.edit().putString("device", d.address).apply()
                     demo = false
-                    connect(); build()
+                    setReading(true)
                 }, LinearLayout.LayoutParams(-2, -2))
             }
         }
@@ -645,6 +737,14 @@ class MainActivity : Activity() {
         const val T_SOH = "สุขภาพแบต (SOH)"
         const val T_AUX = "แบต 12V"
         val TILES = listOf(T_POWER, T_SOC, T_RPM, T_AMP, T_VOLT, T_TEMP, T_SPREAD, T_SOH, T_AUX)
+        const val T_CELL_MAX = "เซลล์สูงสุด"
+        const val T_CELL_MIN = "เซลล์ต่ำสุด"
+        const val T_TORQUE = "แรงบิด (ค่าดิบ)"
+        const val T_MOTOR_TEMP = "อุณหภูมิมอเตอร์"
+        const val T_REGEN = "ระดับ regen"
+        const val T_ODO = "เลขไมล์"
+        val DRIVE_TILES = listOf(T_POWER, T_RPM, T_TORQUE, T_MOTOR_TEMP, T_REGEN, T_ODO)
+        val BOARDS = listOf(Board.MAIN to "หลัก", Board.BATTERY to "แบตเตอรี่", Board.DRIVE to "ขับขี่")
         val PANEL = Color.rgb(0x18, 0x1B, 0x20)
         val MUTED = Color.rgb(0x9A, 0xA3, 0xAE)
         val GREEN = Color.rgb(0x6F, 0xDC, 0x5A)

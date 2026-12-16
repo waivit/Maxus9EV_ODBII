@@ -30,6 +30,24 @@ Close other OBD apps first (Settings → Apps → **Force stop**). Car Scanner w
 used before the app on 2026-12-16, when the link kept dropping. It is a suspect,
 not a proven cause.
 
+**Boards.** Swipe left or right, or tap the names at the bottom:
+
+| Board | Shows |
+| --- | --- |
+| หลัก | power, SOC, motor speed, current, pack voltage, battery temperature, cell spread, SOH, 12 V |
+| แบตเตอรี่ | highest and lowest cell with their cell numbers, spread, and the 12 modules |
+| ขับขี่ | power, motor speed, torque, motor temperature, regen level, odometer |
+
+Only the values of the board on the screen are read. The module values use the MG
+formulas, are **not confirmed on this car** (H7) and are labelled ทดลอง. The car
+gives two voltages per module, not one per cell. Torque follows driving, but its
+unit is unknown, so the raw number is shown.
+
+**หยุดอ่าน / เริ่มอ่าน** stops or starts reading. Stopping closes the Bluetooth link,
+so another app can use the ELM327, and lets the screen sleep. The choice is kept
+the next time the app opens. Codes cannot be scanned or cleared while stopped.
+On the Diag and connection pages the app only checks the link every 5 seconds.
+
 The app reads only while it is on the screen. Leaving it closes the Bluetooth
 link. A value that is too old turns into `--`. **ตัวอย่าง** shows made-up values
 without Bluetooth. **การเชื่อมต่อ** also lists the latest commands and replies.

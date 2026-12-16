@@ -357,6 +357,40 @@ class CoreTest {
         assertEquals(Fate.NOT_SENT, rep.fate("7E4", t.code("P1D65-01")))
     }
 
+    // ---- app updates ----
+    private val sha = "ab".repeat(32)
+    private fun rel(v: String, draft: Boolean = false, name: String = "maxus9-dash-$v.apk", digest: String = "sha256:$sha",
+        host: String = "https://github.com/waivit/Maxus9EV_ODBII", size: Long = 678565) =
+        """{"tag_name":"app-v$v","draft":$draft,"prerelease":true,"assets":[{"name":"$name","state":"uploaded",
+        "size":$size,"digest":"$digest","browser_download_url":"$host/releases/download/app-v$v/$name"}]}"""
+    private fun newest(current: String, vararg r: String) = Releases.newest(r.joinToString(",", "[", "]"), current)
+
+    @Test fun updatePicksTheNewest() {
+        val r = newest("0.4.0", rel("0.9.0"), rel("0.10.0"), rel("0.4.1"))!!
+        assertEquals("0.10.0", r.version); assertEquals(sha, r.sha256); assertEquals(678565, r.size)
+        assertNull("same version", newest("0.4.0", rel("0.4.0"), rel("0.3.1")))
+        assertNull(newest("0.4.0"))
+    }
+
+    @Test fun updateSkipsAnythingUnusual() {
+        for (bad in listOf(rel("0.5.0", draft = true), rel("0.5.0", name = "other.apk"), rel("0.5.0", digest = "null"),
+            rel("0.5.0", host = "https://github.com/someone/else"), rel("0.5.0", size = 0), rel("0.5.0", size = 60_000_000),
+            rel("0.5"), """{"tag_name":"fw-v9.0.0","draft":false,"assets":[]}""", "{}", "7"))
+            assertEquals(bad, "0.4.1", newest("0.4.0", bad, rel("0.4.1"))?.version)
+        assertThrows(IOException::class.java) { Releases.newest("<html>", "0.4.0") }
+    }
+
+    @Test fun downloadMustMatchExactly() {
+        val data = ByteArray(40_000) { it.toByte() }
+        val good = java.security.MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+        fun copy(size: Long, sha: String) = java.io.ByteArrayOutputStream()
+            .also { Releases.copyVerified(data.inputStream(), it, Release("1.0.0", "", size, sha)) }.toByteArray()
+        assertArrayEquals(data, copy(40_000, good))
+        assertThrows(IOException::class.java) { copy(40_000, sha) }
+        assertThrows(IOException::class.java) { copy(39_999, good) }
+        assertThrows(IOException::class.java) { copy(40_001, good) }
+    }
+
     @Test fun deadLinkIsReported() {
         val r = Rig(object : DemoLink() { override fun poll() = "" })
         assertNull(r.elm.command("ATI")); assertNull(r.elm.command("ATI"))

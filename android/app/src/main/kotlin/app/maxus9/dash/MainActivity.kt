@@ -3,6 +3,7 @@ package app.maxus9.dash
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
@@ -15,8 +16,10 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -57,7 +60,10 @@ class MainActivity : Activity() {
     private class Tile(val name: TextView, val value: TextView)
 
     private lateinit var session: ObdSession
+    private lateinit var updater: Updater
     private lateinit var status: TextView
+    private var updateLine: TextView? = null
+    private var updateShown = Update.IDLE
     private val tiles = LinkedHashMap<String, Tile>()
     private var logView: TextView? = null
 
@@ -100,6 +106,7 @@ class MainActivity : Activity() {
         session = ObdSession(::onPhase, ::onSnapshot, ::onScanStep, ::onScanDone, ::onClearDone) { line ->
             runOnUiThread { addLog(line) }
         }
+        updater = Updater(applicationContext, ::addLog, ::onUpdate)
         build()
         if (!hasPermission()) requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 1)
     }
@@ -110,7 +117,12 @@ class MainActivity : Activity() {
         registerReceiver(btState, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
         connect()
         window.decorView.postDelayed(ticker, 1000)
+        updater.checkIfDue()
     }
+
+    override fun onResume() { super.onResume(); updater.onResume() }
+
+    override fun onDestroy() { updater.close(); super.onDestroy() }
 
     override fun onStop() {
         window.decorView.removeCallbacks(ticker)
@@ -172,10 +184,41 @@ class MainActivity : Activity() {
 
     private fun onSnapshot(s: Snapshot) { snapshot = s; showValues() }
 
+    // ---------------------------- app update ----------------------------
+
+    private fun onUpdate() {
+        updateLine?.text = updateText()
+        if (updater.state == updateShown && updater.problem.isEmpty()) return
+        updateShown = updater.state
+        if (target == null) build()                // never disturb the clear confirmation
+    }
+
+    private fun updateText() = when (updater.state) {
+        Update.IDLE -> updater.problem
+        Update.CHECKING -> "กำลังตรวจหารุ่นใหม่…"
+        Update.CURRENT -> "เป็นรุ่นล่าสุดแล้ว"
+        Update.AVAILABLE -> "มีรุ่นใหม่ ${updater.release?.version}" +
+            updater.problem.let { if (it.isEmpty()) "" else " · $it" }
+        Update.DOWNLOADING -> "กำลังโหลด ${updater.percent}%"
+        Update.INSTALLING -> "กำลังติดตั้ง · app จะปิดเอง แล้วเปิดใหม่ได้เลย"
+    }
+
+    private fun startUpdate() {
+        if (scanning || clearing != null) return
+        if (packageManager.canRequestPackageInstalls()) { updater.install(); return }
+        val uri = Uri.parse("package:$packageName")
+        try {
+            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, uri))
+        } catch (e: ActivityNotFoundException) {
+            addLog("update: no settings page for install permission")
+            updater.install()                      // the system installer asks instead
+        }
+    }
+
     // ---------------------------- trouble codes ----------------------------
 
     private fun startScan() {
-        if (scanning || clearing != null) return
+        if (scanning || clearing != null || updater.busy) return
         scan = null
         cleared = null
         showRaw = false
@@ -234,7 +277,7 @@ class MainActivity : Activity() {
     /** Runs when the confirm button has been held long enough. */
     private fun startClear(t: Target) {
         val s = scan
-        if (target !== t || s == null || scanning || clearing != null) return
+        if (target !== t || s == null || scanning || clearing != null || updater.busy) return
         target = null
         cleared = null
         val permits = if (t.all) t.ecus.map { ClearPermit.issue(s, it.ecu, null) }
@@ -318,6 +361,7 @@ class MainActivity : Activity() {
     private fun build() {
         logView = null
         scanStep = null
+        updateLine = null
         tiles.clear()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -334,7 +378,8 @@ class MainActivity : Activity() {
             scan = null; cleared = null; scanNote = ""      // never mix made-up and real codes
             build()
         })
-        for ((p, label) in listOf(Page.LIVE to "ค่าสด", Page.DIAG to "Diag", Page.INFO to "การเชื่อมต่อ"))
+        for ((p, label) in listOf(Page.LIVE to "ค่าสด", Page.DIAG to "Diag", 
+            Page.INFO to if (updater.state == Update.AVAILABLE) "การเชื่อมต่อ · มีรุ่นใหม่" else "การเชื่อมต่อ"))
             bar.addView(button(label) { page = p; target = null; build() }.apply { isEnabled = p != page })
         root.addView(bar, LinearLayout.LayoutParams(-1, -2))
         val body = when (page) {
@@ -417,7 +462,7 @@ class MainActivity : Activity() {
             confirmView(col, t)
         } else {
             col.line("อ่านรหัสปัญหา (DTC) เมื่อกดเท่านั้น · ใช้ตอนรถจอดอยู่ · รหัสจะถูกล้างเมื่อยืนยันเท่านั้น", MUTED)
-            col.addView(button("สแกน DTC") { startScan() }.apply { isEnabled = !scanning && clearing == null },
+            col.addView(button("สแกน DTC") { startScan() }.apply { isEnabled = !scanning && clearing == null && !updater.busy },
                 LinearLayout.LayoutParams(-2, -2))
             scanStep = col.line(scanNote, if (demo) AMBER else MUTED)
             cleared?.let { (asked, r) -> showCleared(col, asked, r) }
@@ -545,6 +590,13 @@ class MainActivity : Activity() {
         line("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}")
         line("จอ ${m.widthPixels}×${m.heightPixels} px · ${c.screenWidthDp}×${c.screenHeightDp} dp")
         line("app ${packageManager.getPackageInfo(packageName, 0).versionName} · อ่านอย่างเดียว ยกเว้นการล้าง DTC ที่ยืนยันเอง")
+
+        updateLine = line(updateText(), if (updater.state == Update.AVAILABLE) AMBER else MUTED)
+        val found = updater.state == Update.AVAILABLE
+        col.addView(button(if (found) "อัปเดตเป็น ${updater.release?.version}" else "ตรวจหารุ่นใหม่") {
+            if (found) startUpdate() else updater.check()
+        }.apply { isEnabled = !updater.busy && updater.state != Update.CHECKING && !scanning && clearing == null },
+            LinearLayout.LayoutParams(-2, -2))
 
         val bt = adapter
         if (!hasPermission()) {

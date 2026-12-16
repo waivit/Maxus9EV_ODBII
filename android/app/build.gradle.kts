@@ -19,8 +19,8 @@ android {
         applicationId = "app.maxus9.dash"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "0.3.1"
+        versionCode = 5
+        versionName = "0.4.0"
     }
     signingConfigs {
         if (signing.containsKey("storeFile")) create("release") {
@@ -43,4 +43,7 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 
-dependencies { testImplementation("junit:junit:4.13.2") }
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")     // android.jar only has stubs of it
+}

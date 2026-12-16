@@ -12,6 +12,7 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | 0 | Pair the box with the ELM327 | done at the car (user, PIN 1234) |
 | 1 | Live values | at the car 2026-12-16 (0.2.0): all 9 values shown. Link stability open (H10) |
 | 2 | Diag: read DTCs on request | at the car 2026-12-16 (0.2.0): lists too long for the ELM327. Fixed in 0.3.1, car pending (H9) |
+| – | App update from inside the app (0.4.0) | desk: rules unit tested, APK builds. Installing never tried on a device |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
 
 Versions 0.1.0 and 0.2.0 send **read requests only**. From 0.3.0 the app can also
@@ -90,6 +91,25 @@ Gear P, READY, ESP32 off. Stop at the first step that fails.
 3. Clear **one** historical code: `P1FC1-03` or `U1563-16`.
 4. Switch the car off and on, scan again, and look for new warnings on the dash.
 5. Only then consider clearing all.
+
+## Updates inside the app
+From 0.4.0 the app checks this repo's GitHub releases when it opens, at most once
+every 6 hours, or with **การเชื่อมต่อ → ตรวจหารุ่นใหม่**. Nothing is downloaded or
+installed until **อัปเดตเป็น …** is pressed. Scanning and clearing are locked
+while an update runs, and an update cannot start during a scan or a clear.
+
+- It accepts only a higher `app-vX.Y.Z` with an asset named `maxus9-dash-X.Y.Z.apk`
+  from this repo, and checks size, SHA-256, package name and version code.
+  Android then refuses an APK signed with a different key.
+- The first time, Android asks to allow installs from this app and to confirm.
+  Android 12 and later may skip the dialog for later updates. The box decides.
+- The app closes when it is replaced. Open it again by hand.
+- No car data is sent. GitHub sees the box's IP address, as with a browser.
+- GitHub allows 60 checks per hour per IP address. On a shared mobile IP the app
+  may say the limit is reached. Try later, or use the browser.
+
+To publish: raise `versionCode` **and** `versionName`, then create the release
+with exactly that tag and file name. Otherwise the app does not see it.
 
 ## Build
 JDK 17, Android command-line tools, platform 34, build-tools 34.0.0.

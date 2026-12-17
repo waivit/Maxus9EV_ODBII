@@ -672,6 +672,9 @@ class MainActivity : Activity() {
 
     private fun wide() = resources.configuration.let { it.screenWidthDp >= it.screenHeightDp }
 
+    /** A narrow part of a split car screen: no room for the tall layout of a phone. */
+    private fun tight() = phone() && resources.configuration.screenHeightDp < 600
+
     private fun roomy() = resources.configuration.screenWidthDp >= 1000
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     private fun LinearLayout.rule() = addView(View(context).apply { setBackgroundColor(LINE) },
@@ -692,7 +695,7 @@ class MainActivity : Activity() {
     }
 
     private fun mainView(drive: Boolean = false) = column().apply {
-        val horizontal = wide()
+        val horizontal = wide() || tight()
         val primary = LinearLayout(context).apply {
             orientation = if (horizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
         }
@@ -707,7 +710,7 @@ class MainActivity : Activity() {
         if (horizontal) {
             primary.cell(power, 1.4f)
             primary.addView(View(context).apply { setBackgroundColor(LINE) },
-                LinearLayout.LayoutParams(dp(1), -1).apply { setMargins(dp(24), dp(20), dp(24), dp(20)) })
+                LinearLayout.LayoutParams(dp(1), -1).apply { dp(if (tight()) 10 else 24).let { setMargins(it, dp(20), it, dp(20)) } })
             primary.cell(second)
         } else {
             primary.section(power, 1.15f)
@@ -731,7 +734,7 @@ class MainActivity : Activity() {
         top.cell(tile(T_CELL_MIN, 46, "Low"))
         section(top, if (wide()) 1.4f else 1f)
         line("Module readings unconfirmed on MAXUS 9", AMBER, 14f)
-        for (row in Module.DIDS.indices.chunked(if (wide()) 4 else 2)) {
+        for (row in Module.DIDS.indices.chunked(if (wide()) 4 else if (tight()) 3 else 2)) {
             val line = LinearLayout(context)
             for (i in row) {
                 val box = column().apply {
@@ -739,7 +742,7 @@ class MainActivity : Activity() {
                     setPadding(dp(8), dp(2), dp(8), dp(2))
                 }
                 val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
-                header.line("%02d".fmt(i + 1), BLUE, 14f)
+                header.line("%02d".fmt(i + 1), BLUE, if (tight()) 12f else 14f).setPadding(0, 0, dp(4), 0)
                 val volts = fitted(17).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
                 header.cell(volts)
                 box.section(header, 1f)
@@ -794,7 +797,7 @@ class MainActivity : Activity() {
         addView(top, LinearLayout.LayoutParams(-1, dp(if (wide()) 82 else 148)))
         tripBars = Bars(context, Trip.SHOWN).also { section(it, 1f) }
         val foot = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
-        val note = foot.line("Every ${Trip.SLICE_MIN} min · estimated from motor turns and odometer · foreground only", MUTED, 13f)
+        val note = foot.line("Every ${Trip.SLICE_MIN} min · estimated from motor turns and odometer · foreground only · dashed: average", MUTED, 13f)
         note.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         if (!wide()) foot.addView(reset)
         addView(foot)
@@ -1440,7 +1443,7 @@ class MainActivity : Activity() {
         const val T_AUX = "12 V battery"
         /** The small tiles of the main board, with names short enough for seven in a row. */
         val SMALL = listOf(T_RPM to "Motor speed", T_TEMP to "Battery temp", T_AMP to "Current (+ out)",
-            T_VOLT to "Pack voltage", T_SPREAD to "Cell spread", T_SOH to "Health", T_AUX to "Auxiliary")
+            T_VOLT to "Pack voltage", T_SPREAD to "Cell spread", T_SOH to "Health", T_AUX to "12 V battery")
         const val T_CELL_MAX = "Highest cell"
         const val T_CELL_MIN = "Lowest cell"
         const val T_TORQUE = "Torque (raw)"

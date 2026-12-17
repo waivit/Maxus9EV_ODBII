@@ -64,6 +64,13 @@ class Bars(context: Context, private val slots: Int) : View(context) {
         c.drawText(t, x, y, paint)
     }
 
+    private fun number(c: Canvas, t: String, x: Float, y: Float, color: Int, size: Float, bold: Boolean) {
+        paint.style = Paint.Style.STROKE; paint.strokeWidth = 5 * dp; paint.strokeJoin = Paint.Join.ROUND
+        text(c, t, x, y, Palette.NIGHT, size, Paint.Align.CENTER, bold)
+        paint.style = Paint.Style.FILL
+        text(c, t, x, y, color, size, Paint.Align.CENTER, bold)
+    }
+
     override fun onDraw(c: Canvas) {
         for ((label, pos) in axis) {
             paint.color = if (label == "0") AXIS else GRID
@@ -78,15 +85,20 @@ class Bars(context: Context, private val slots: Int) : View(context) {
                 paint.color = if (value < 0) DOWN else if (i == bars.lastIndex) Color.WHITE else UP
                 c.drawRoundRect(x - step * 0.26f, minOf(y(0.0), y(value)), x + step * 0.26f, maxOf(y(0.0), y(value)), 4 * dp, 4 * dp, paint)
             }
-            val under = value != null && value < 0
-            text(c, b.text, x, if (under) y(value!!) + big * 1.05f else y(value ?: 0.0) - 5 * dp,
-                if (value == null) TEXT else Color.WHITE, if (value == null) small else big, Paint.Align.CENTER, value != null)
-            text(c, b.label, x, height - small * 0.4f, TEXT, small, Paint.Align.CENTER)
         }
         average?.let {
             paint.color = Palette.AMBER; paint.strokeWidth = 1.5f * dp; paint.pathEffect = dashes
             c.drawLine(left, y(it), width.toFloat(), y(it), paint)
             paint.pathEffect = null
+        }
+        // Last, with a dark edge, so the average line never runs through a number.
+        for ((i, b) in bars.withIndex()) {
+            val x = left + step * (i + 0.5f)
+            val value = b.value
+            val under = value != null && value < 0
+            number(c, b.text, x, if (under) y(value!!) + big * 1.05f else y(value ?: 0.0) - 5 * dp,
+                if (value == null) TEXT else Color.WHITE, if (value == null) small else big, value != null)
+            text(c, b.label, x, height - small * 0.4f, TEXT, small, Paint.Align.CENTER)
         }
     }
 

@@ -33,6 +33,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
@@ -76,7 +77,22 @@ class MainActivity : Activity() {
     private class Target(val codes: List<Pair<DtcReply, Dtc>>, val all: Boolean) {
         val ecus get() = codes.map { it.first }.distinctBy { it.ecu }
     }
-    private class Tile(val name: TextView, val value: Readout)
+    private class Tile(val name: TextView, val value: Readout) {
+        var last: Double? = null
+        var formatted: String? = null
+    }
+
+    // Cache exact inputs, not rounded doubles. Keep the old Locale.US rounding,
+    // sign (including negative zero), stale placeholders and independent tint.
+    private inline fun metric(key: String, raw: Double?, color: Int = Color.WHITE,
+                              units: String = "", format: (Double) -> String) {
+        val tile = tiles[key] ?: return
+        if (tile.last != raw) {
+            tile.last = raw
+            tile.formatted = raw?.let(format)
+        }
+        set(key, tile.formatted, color, units)
+    }
 
     private val icons by lazy { DashIcons(this) }
     private lateinit var session: ObdSession
@@ -93,6 +109,33 @@ class MainActivity : Activity() {
     private var socBar: Gauge? = null
     private val moduleViews = mutableListOf<ModuleCell>()
     private var logView: TextView? = null
+    private var logPending = false
+    private val refreshLog = Runnable {
+        logPending = false
+        logView?.update(logLines.reversed().joinToString("\n"))
+    }
+
+    private fun cancelLogRefresh() {
+        logView?.removeCallbacks(refreshLog)
+        logPending = false
+    }
+
+    private val lowTimes = arrayOfNulls<Long>(Extremes.WATCHED.size)
+    private var lowText: String? = null
+    private val lowClock = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private val csvClock = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+    private val csvCells = arrayOfNulls<Double>(CSV.size)
+    private val csvText = Array(CSV.size) { "" }
+    private var lastTemps: Pair<Double, Double>? = null
+    private var lastLoad: Double? = null
+    private var lastTemp: Double? = null
+    private var lastSoc: Double? = null
+    private var lastRegen: Int? = null
+    private var selectedLine: View? = null
+    private var storedPanel: View? = null
+    private var updateSelection: (() -> Unit)? = null
+    private var displayedScan: DtcScan? = null
+    private var displayedRows = emptyList<DtcRow>()
 
     private var reading = true                 // the user's start/stop choice, kept between runs
     private var board = 0                      // index into BOARDS
@@ -173,6 +216,7 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         window.decorView.removeCallbacks(ticker)
+        cancelLogRefresh()
         session.stop()
         unregisterReceiver(btState)
         stopRecording()
@@ -464,9 +508,16 @@ class MainActivity : Activity() {
 
     private fun record(s: Snapshot) {
         if (!recorder.active) return
-        val cells = CSV.map { p -> s[p]?.let { "%.3f".fmt(it) } ?: "" }
+        for ((i, pid) in CSV.withIndex()) {
+            val v = s[pid]
+            if (v != csvCells[i]) {
+                csvCells[i] = v
+                csvText[i] = v?.let { "%.3f".fmt(it) } ?: ""
+            }
+        }
         val low = session.extremes[Pid.OBD_12V]?.low?.let { "%.1f".fmt(it) } ?: ""
-        recorder.row((listOf(stamp("yyyy-MM-dd HH:mm:ss.SSS", Date())) + cells + low).joinToString(","))
+        csvClock.timeZone = java.util.TimeZone.getDefault()
+        recorder.row(csvClock.format(Date()) + "," + csvText.joinToString(",") + "," + low)
         if (!recorder.active) { recordNote = "Recording stopped: the file could not be written"; build() }
     }
 
@@ -480,7 +531,9 @@ class MainActivity : Activity() {
     private fun addLog(line: String) {
         logLines.addLast(line.take(200))
         while (logLines.size > 80) logLines.removeFirst()
-        logView?.text = logLines.reversed().joinToString("\n")
+        // Keep every log entry in the existing ring. Only batch the visible text.
+        val view = logView ?: return
+        if (!logPending) logPending = view.postDelayed(refreshLog, 200)
     }
 
     // ------------------------------ screen ------------------------------
@@ -488,7 +541,18 @@ class MainActivity : Activity() {
     private fun build() {
         diagScroll?.let { scrollY = it.scrollY }
         diagScroll = null
+        cancelLogRefresh()
         logView = null
+        selectedLine = null
+        storedPanel = null
+        updateSelection = null
+        lastTemps = null
+        lastLoad = null
+        lastTemp = null
+        lastSoc = null
+        lastRegen = null
+        lowText = null
+        history.clear()
         scanStep = null
         updateLine = null
         regenLine = null
@@ -656,7 +720,10 @@ class MainActivity : Activity() {
             if (drive) 36 else 26), 1f)
     }
 
-    private class ModuleCell(val volts: TextView, val temps: TextView, val range: CellRange)
+    private class ModuleCell(val volts: TextView, val temps: TextView, val range: CellRange) {
+        var last: Module? = null
+        var initialized = false
+    }
     private fun batteryView() = column().apply {
         val top = LinearLayout(context)
         top.cell(tile(T_CELL_MAX, 46, "High"))
@@ -691,13 +758,25 @@ class MainActivity : Activity() {
     }
 
     private fun showModules(snapshot: Snapshot?) {
-        val values = moduleViews.indices.map { snapshot?.module(it) }
-        val min = values.minOfOrNull { if (it == null) Double.MAX_VALUE else minOf(it.v1, it.v2) } ?: return
-        val max = values.maxOfOrNull { if (it == null) 0.0 else maxOf(it.v1, it.v2) } ?: return
+        var changed = false
         for ((i, view) in moduleViews.withIndex()) {
-            val m = values[i]
+            // Query freshness even if the reader hasn't posted a new snapshot.
+            val m = snapshot?.module(i)
+            val old = view.last
+            if (view.initialized && (m === old || (old != null && m != null &&
+                old.v1 == m.v1 && old.v2 == m.v2 && old.t1 == m.t1 && old.t2 == m.t2))) continue
+            view.last = m
+            view.initialized = true
+            changed = true
             view.volts.update(m?.let { "%.3f / %.3f V".fmt(it.v1, it.v2) } ?: "--")
             view.temps.update(m?.let { "%.1f / %.1f °C".fmt(it.t1, it.t2) } ?: "--")
+        }
+        if (!changed) return
+        val min = moduleViews.minOf { it.last?.let { m -> minOf(m.v1, m.v2) } ?: Double.MAX_VALUE }
+        val max = moduleViews.maxOf { it.last?.let { m -> maxOf(m.v1, m.v2) } ?: 0.0 }
+        // CellRange itself invalidates only if the normalized endpoints moved.
+        for (view in moduleViews) {
+            val m = view.last
             view.range.show(m?.let { minOf(it.v1, it.v2) }, m?.let { maxOf(it.v1, it.v2) },
                 min, maxOf(0.001, max - min))
         }
@@ -706,7 +785,7 @@ class MainActivity : Activity() {
     private fun tripView() = column().apply {
         val stats = grid(listOf("avg" to "Trip average", "km" to "Distance", "energy" to "Energy",
             "duration" to "Duration"), if (wide()) 4 else 2, 28)
-        val reset = button("Reset trip") { trip = Trip(scale); showValues() }
+        val reset = button("Reset trip") { trip = Trip(scale); history.clear(); showValues() }
         val top = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
             cell(stats)
@@ -724,6 +803,9 @@ class MainActivity : Activity() {
     // Keep full precision in Trip. Sub-tenth changes do not need another chart redraw.
     private fun chartValue(value: Double) = kotlin.math.round(value * 10) / 10
 
+    private class HistoryBar(val slice: Trip.Slice, val scale: Double?, val bar: Bars.Bar)
+    private val history = HashMap<Int, HistoryBar>()
+
     private fun showTrip() {
         val chart = tripBars ?: return
         val all = trip.total
@@ -734,14 +816,21 @@ class MainActivity : Activity() {
         set("energy", "%.1f kWh".fmt(all.kwh).replace('-', '−'))
         set("duration", "${all.millis / 60_000} min")
         val slices = trip.recent()
+        // Completed slices cannot change except when the turns/km calibration changes.
+        if (history.size >= Trip.SHOWN - 1) history.keys.removeAll { it < slices.first().index }
         chart.show(slices.map { s ->
+            val closed = s !== slices.last()
+            val cached = history[s.index]
+            if (closed && cached != null && cached.slice === s && cached.scale == scale.value) return@map cached.bar
             val v = trip.per100(s)
             val from = s.index * Trip.SLICE_MIN
             Bars.Bar(if (s === slices.last()) "now" else "$from–${from + Trip.SLICE_MIN}", when {
                 s.millis == 0L -> "–"
                 v != null -> "%.0f".fmt(v).replace('-', '−')
                 else -> (if (trip.km(s) == null) "" else "P ") + "%.1f kWh".fmt(s.kwh).replace('-', '−')
-            }, v?.let(::chartValue))
+            }, v?.let(::chartValue)).also {
+                if (closed) history[s.index] = HistoryBar(s, scale.value, it)
+            }
         }, average?.let(::chartValue))
     }
 
@@ -767,7 +856,7 @@ class MainActivity : Activity() {
         val line = recordLine ?: return
         for ((key, pid) in listOf(T_DCDC_V to Pid.DCDC_V, T_IMCU_V to Pid.IMCU_12V, T_OBD_V to Pid.OBD_12V)) {
             val v = s?.get(pid)
-            set(key, v?.let { "%.1f V".fmt(it) }, if (v == null) MUTED else voltColor(v))
+            metric(key, v, if (v == null) MUTED else voltColor(v)) { "%.1f V".fmt(it) }
             val low = session.extremes[pid]?.low
             tiles[key]?.name?.run {
                 val source = when (pid) {
@@ -780,24 +869,43 @@ class MainActivity : Activity() {
             }
         }
         val wrong = s?.dcdcAddsUp == false
-        set(T_DCDC_A, s?.get(Pid.DCDC_A)?.let { "%.0f A".fmt(it) })
-        set(T_DCDC_W, s?.get(Pid.DCDC_W)?.let { "%,.0f W".fmt(it) }, if (wrong) AMBER else Color.WHITE)
+        metric(T_DCDC_A, s?.get(Pid.DCDC_A)) { "%.0f A".fmt(it) }
+        metric(T_DCDC_W, s?.get(Pid.DCDC_W), if (wrong) AMBER else Color.WHITE) { "%,.0f W".fmt(it) }
         tiles[T_DCDC_W]?.name?.update(if (wrong) "Power ≠ V×A" else "Power")
-        set(T_DROP, s?.wiringDrop?.let { "%.1f V".fmt(it) })
+        metric(T_DROP, s?.wiringDrop) { "%.1f V".fmt(it) }
         val load = s?.get(Pid.DCDC_LOAD)
         val temp = s?.get(Pid.DCDC_TEMP)
-        set(T_LOAD, if (load == null || temp == null) null else "%.0f %% · %.0f °C".fmt(load, temp))
+        if (lastLoad != load || lastTemp != temp || load == null || temp == null) {
+            lastLoad = load
+            lastTemp = temp
+            set(T_LOAD, if (load == null || temp == null) null else "%.0f %% · %.0f °C".fmt(load, temp))
+        }
         val flags = s?.get(Pid.DCDC_FLAGS)?.toLong()
         set(T_FLAGS, flags?.let { if (it == 0L) "none" else "%08X".fmt(it) }, if (flags == 0L) Color.WHITE else RED)
-        set(T_INSULATION, s?.get(Pid.INSULATION)?.let { "%,.0f kΩ".fmt(it) })
+        metric(T_INSULATION, s?.get(Pid.INSULATION)) { "%,.0f kΩ".fmt(it) }
         line.update(when {
             recorder.active -> "Recording ${recorder.rows} rows · ${recorder.place}"
             recordNote.isNotEmpty() -> recordNote
-            else -> "Unconfirmed values · time of each low: " + Extremes.WATCHED.zip(listOf("DC-DC", "IMCU", "OBD"))
-                .joinToString(" · ") { (p, n) ->
-                    n + " " + (session.extremes[p]?.let { stamp("HH:mm:ss", Date(it.lowAt)) } ?: "--")
-                }
+            else -> lowSummary()
         }, if (recorder.active) GREEN else AMBER)
+    }
+
+    private fun lowSummary(): String {
+        var changed = lowText == null
+        for ((i, p) in Extremes.WATCHED.withIndex()) {
+            val at = session.extremes[p]?.lowAt
+            if (lowTimes[i] != at) {
+                changed = true
+                lowTimes[i] = at
+            }
+        }
+        val zone = java.util.TimeZone.getDefault()
+        if (!changed && lowClock.timeZone == zone) return checkNotNull(lowText)
+        lowClock.timeZone = zone
+        val sources = listOf("DC-DC", "IMCU", "OBD")
+        return lowTimes.indices.joinToString(" · ", "Unconfirmed values · time of each low: ") { i ->
+            sources[i] + " " + (lowTimes[i]?.let { lowClock.format(Date(it)) } ?: "--")
+        }.also { lowText = it }
     }
 
     /** Limits from SAIC's MG4 manuals: fault below 9 V or above 16 V, normal from 12 V. */
@@ -838,9 +946,9 @@ class MainActivity : Activity() {
             Board.TEST -> return showTest(s)
             Board.TRIP -> return showTrip()
             Board.BATTERY -> {
-                set(T_SPREAD, s?.spreadMv?.let { "%.0f mV".fmt(abs(it)) }, BLUE)
+                metric(T_SPREAD, s?.spreadMv, BLUE) { "%.0f mV".fmt(abs(it)) }
                 for ((key, pid) in listOf(T_CELL_MAX to Pid.CELL_MAX, T_CELL_MIN to Pid.CELL_MIN)) {
-                    set(key, s?.get(pid)?.let { "%.3f V".fmt(it) })
+                    metric(key, s?.get(pid)) { "%.3f V".fmt(it) }
                     val title = if (pid == Pid.CELL_MAX) "High" else "Low"
                     tiles[key]?.name?.update(title + (s?.cellNumber(pid)?.let { " · #$it" } ?: ""))
                 }
@@ -859,31 +967,43 @@ class MainActivity : Activity() {
         }
         val incoming = kw != null && kw <= -0.05
         tiles[T_POWER]?.name?.update(caption, if (incoming) GREEN else BLUE)
-        set(T_POWER, kw?.let { if (abs(it) < 0.05) "0.0" else "%.1f".fmt(it).replace('-', '−') },
-            if (incoming) GREEN else Color.WHITE, " kW")
+        metric(T_POWER, kw, if (incoming) GREEN else Color.WHITE, " kW") {
+            if (abs(it) < 0.05) "0.0" else "%.1f".fmt(it).replace('-', '−')
+        }
         powerBar?.value = kw
-        if (session.board == Board.DRIVE) set(T_RPM, rpm?.let { "%,.0f".fmt(it) }, units = " rpm")
-        else set(T_RPM, rpm?.let { "%,.0f rpm".fmt(it) })
+        if (session.board == Board.DRIVE) metric(T_RPM, rpm, units = " rpm") { "%,.0f".fmt(it) }
+        else metric(T_RPM, rpm) { "%,.0f rpm".fmt(it) }
         if (session.board == Board.DRIVE) {
-            set(T_TORQUE, s?.get(Pid.TORQUE)?.let { "%.0f".fmt(it) })
-            set(T_MOTOR_TEMP, s?.get(Pid.MOTOR_TEMP)?.let { "%.0f °C".fmt(it) })
+            metric(T_TORQUE, s?.get(Pid.TORQUE)) { "%.0f".fmt(it) }
+            metric(T_MOTOR_TEMP, s?.get(Pid.MOTOR_TEMP)) { "%.0f °C".fmt(it) }
             val level = s?.get(Pid.REGEN)?.toInt()
-            val label = level?.let { listOf("Low", "Medium", "High")[it] }
-            set(T_REGEN, label)
-            regenLine?.update(if (level == null) "Regen  --" else "▪ ".repeat(level + 1) + " $label regen")
-            set(T_ODO, s?.get(Pid.ODOMETER)?.let { "%,.0f km".fmt(it) })
+            if (lastRegen != level || level == null) {
+                lastRegen = level
+                val label = level?.let { REGEN_LABELS[it] }
+                set(T_REGEN, label)
+                regenLine?.update(if (level == null) "Regen  --" else "▪ ".repeat(level + 1) + " $label regen")
+            }
+            metric(T_ODO, s?.get(Pid.ODOMETER)) { "%,.0f km".fmt(it) }
             return
         }
-        val soc = s?.dashSoc
-        set(T_SOC, soc?.let { (if (it.compared) "" else "~") + it.percent }, units = " %")
-        tiles[T_SOC]?.name?.update("BATTERY  ·  EST." + (soc?.let { "        Raw %.1f %%".fmt(it.raw) } ?: ""))
-        socBar?.value = soc?.percent?.toDouble()
-        set(T_AMP, s?.get(Pid.CURRENT)?.let { "%.1f A".fmt(it) })
-        set(T_VOLT, s?.get(Pid.PACK_V)?.let { "%.1f V".fmt(it) })
-        set(T_TEMP, s?.temps?.let { (lo, hi) -> "%.1f–%.1f °C".fmt(lo, hi) })
-        set(T_SPREAD, s?.spreadMv?.let { "%.0f mV".fmt(abs(it)) })
-        set(T_SOH, s?.get(Pid.SOH)?.let { "%.1f %%".fmt(it) })
-        set(T_AUX, s?.get(Pid.AUX_12V)?.let { "%.0f V".fmt(it) })
+        val raw = s?.get(Pid.SOC)
+        if (lastSoc != raw || raw == null) {
+            lastSoc = raw
+            val soc = s?.dashSoc
+            set(T_SOC, soc?.let { (if (it.compared) "" else "~") + it.percent }, units = " %")
+            tiles[T_SOC]?.name?.update("BATTERY  ·  EST." + (soc?.let { "        Raw %.1f %%".fmt(it.raw) } ?: ""))
+            socBar?.value = soc?.percent?.toDouble()
+        }
+        metric(T_AMP, s?.get(Pid.CURRENT)) { "%.1f A".fmt(it) }
+        metric(T_VOLT, s?.get(Pid.PACK_V)) { "%.1f V".fmt(it) }
+        val temperatures = s?.temps
+        if (temperatures != lastTemps || temperatures == null) {
+            lastTemps = temperatures
+            set(T_TEMP, temperatures?.let { (lo, hi) -> "%.1f–%.1f °C".fmt(lo, hi) })
+        }
+        metric(T_SPREAD, s?.spreadMv) { "%.0f mV".fmt(abs(it)) }
+        metric(T_SOH, s?.get(Pid.SOH)) { "%.1f %%".fmt(it) }
+        metric(T_AUX, s?.get(Pid.AUX_12V)) { "%.0f V".fmt(it) }
     }
 
     private fun set(key: String, text: String?, color: Int = Color.WHITE, units: String = "") {
@@ -900,7 +1020,11 @@ class MainActivity : Activity() {
         target?.let { confirmView(inner, it); return ScrollView(this).apply { addView(inner) } }
 
         val s = scan
-        val rows = s?.rows().orEmpty()
+        if (displayedScan !== s) {
+            displayedScan = s
+            displayedRows = s?.rows().orEmpty()
+        }
+        val rows = displayedRows
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val scanButton = button("Scan codes") { startScan() }.apply { isEnabled = !busy && !updater.busy }
         if (s == null) {
@@ -1089,10 +1213,20 @@ class MainActivity : Activity() {
                 line(text, Color.WHITE, 14f)
             } else cells(listOf("${r.no}", c.code, r.ecu, text, c.exist.text, "–"), color, 16f)
             line.minimumHeight = dp(if (phone()) 52 else 32)
-            if (c === picked?.dtc) line.setBackgroundColor(PICKED)
-            line.setOnClickListener { pick(r) }
+            if (c === picked?.dtc) {
+                selectedLine = line
+                line.setBackgroundColor(PICKED)
+            }
+            line.setOnClickListener { pick(r, line) }
             col.addView(line, LinearLayout.LayoutParams(-1, -2))
-            frozen?.let { (of, replies) -> if (of === c) showFreeze(col, replies) }
+            frozen?.let { (of, replies) ->
+                if (of === c) {
+                    val section = column()
+                    showFreeze(section, replies)
+                    storedPanel = section
+                    col.addView(section)
+                }
+            }
         }
     }
 
@@ -1104,11 +1238,16 @@ class MainActivity : Activity() {
         col.addView(row, LinearLayout.LayoutParams(-1, -2))
     }
 
-    private fun pick(r: DtcRow) {
+    private fun pick(r: DtcRow, line: View) {
         if (busy || r.dtc === picked?.dtc) return
+        selectedLine?.background = null
+        selectedLine = line
+        line.setBackgroundColor(PICKED)
         picked = r
         frozen = null
-        build()
+        storedPanel?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        storedPanel = null
+        updateSelection?.invoke()
     }
 
     /** The table's buttons act on the picked line. */
@@ -1116,11 +1255,21 @@ class MainActivity : Activity() {
         val bar = LinearLayout(this)
         val all = s.clearable.flatMap { r -> r.codes.filter { it.isProblem }.map { r to it } }
         if (s.problems > 0) {
-            val p = picked?.takeIf { it.dtc.isProblem && it.dtc.bytes != null }
-            bar.addView(button(if (phone()) "Stored" else "Stored data") { p?.let { startFreeze(it.reply, it.dtc) } }
-                .apply { isEnabled = p != null && !busy && !updater.busy })
-            bar.addView(button(if (phone()) "Clear one" else "Clear this code") { p?.let { ask(Target(listOf(it.reply to it.dtc), false)) } }
-                .apply { isEnabled = p != null && !busy && s.clearable.any { it === p.reply } })
+            fun selected() = picked?.takeIf { it.dtc.isProblem && it.dtc.bytes != null }
+            val stored = button(if (phone()) "Stored" else "Stored data") {
+                selected()?.let { startFreeze(it.reply, it.dtc) }
+            }
+            val clear = button(if (phone()) "Clear one" else "Clear this code") {
+                selected()?.let { ask(Target(listOf(it.reply to it.dtc), false)) }
+            }
+            bar.addView(stored)
+            bar.addView(clear)
+            updateSelection = {
+                val p = selected()
+                stored.isEnabled = p != null && !busy && !updater.busy
+                clear.isEnabled = p != null && !busy && s.clearable.any { it === p.reply }
+            }
+            updateSelection?.invoke()
             bar.addView(button(if (phone()) "Clear all" else "Clear all codes") { ask(Target(all, true)) }.apply { isEnabled = all.isNotEmpty() && !busy })
         }
         bar.addView(button(if (details) "Hide details" else "Details") {
@@ -1275,6 +1424,7 @@ class MainActivity : Activity() {
     private fun String.fmt(vararg a: Any) = String.format(Locale.US, this, *a)
 
     private companion object {
+        val REGEN_LABELS = listOf("Low", "Medium", "High")
         val HINTS = listOf("OBD", "ELM", "VLINK", "V-LINK")
         const val HOLD = "Hold for 2 seconds to clear"
         const val INTRO = "Trouble codes are read only when you press Scan · use it while parked · " +

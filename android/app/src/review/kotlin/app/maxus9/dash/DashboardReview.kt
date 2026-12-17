@@ -34,6 +34,9 @@ class DashboardReview {
         val build = cls.getDeclaredMethod("build").apply { isAccessible = true }
         val bind = cls.getDeclaredMethod("onSnapshot", Snapshot::class.java).apply { isAccessible = true }
         val session = field("session").get(a) as ObdSession
+        // Deterministic low timestamps for pixel comparisons.
+        Extremes::class.java.getDeclaredField("wall").apply { isAccessible = true }
+            .set(session.extremes, { 1700000000000L })
         val image = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(image)
         fun exact(size: Int) = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY)
@@ -161,8 +164,28 @@ class DashboardReview {
         }
         File(dir, "$device.trace").writeText(trace.toString())
         val baseline = File(dir.parentFile, "before/$device.trace")
-        if (dir.name != "before" && baseline.exists()) check(baseline.readText() == trace.toString()) {
-            "ELM command sequence changed for $device"
+        if (dir.name != "before" && baseline.exists()) {
+            // Battery's shared pair remains due from the actual acquisition time,
+            // so later pairs may move across module groups. Compare every other
+            // command in order, and limit each allowed BMS DID separately.
+            fun signature(commands: List<String>): Pair<List<String>, Map<String, Int>> {
+                var ecu = ""
+                var board = ""
+                val counts = mutableMapOf<String, Int>()
+                val fixed = commands.filter { cmd ->
+                    if (cmd.startsWith("ATSH ")) ecu = cmd.drop(5)
+                    if (cmd.startsWith("#")) board = cmd
+                    val movable = ecu == "7E5" && ((board == "# MAIN" && cmd == "22 B0 61") ||
+                        (board == "# BATTERY" && (cmd == "22 B0 58" || cmd == "22 B0 59")))
+                    if (movable) counts[cmd] = (counts[cmd] ?: 0) + 1
+                    !movable
+                }
+                return fixed to counts
+            }
+            val (fixed, oldCounts) = signature(baseline.readText().lines())
+            val (actual, counts) = signature(trace.lines())
+            check(fixed == actual) { "Unexpected request order change on $device" }
+            check(counts.keys == oldCounts.keys && counts.all { (cmd, n) -> n <= oldCounts.getValue(cmd) })
         }
         controller.destroy()
     }

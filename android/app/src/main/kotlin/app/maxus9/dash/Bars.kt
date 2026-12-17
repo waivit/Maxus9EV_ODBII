@@ -21,12 +21,41 @@ class Bars(context: Context, private val slots: Int) : View(context) {
     private var bars = emptyList<Bar>()
     private var average: Double? = null
 
+    private var hi = 30.0
+    private var lo = 0.0
+    private val small = sp(13f)
+    private var big = small
+    private var axis = emptyList<Pair<String, Float>>()
+    private val left = small * 2.4f
+    private var top = 0f
+    private var bottom = 0f
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = updateGrid()
+
+    private fun y(v: Double) = (bottom - (v.coerceIn(lo, hi) - lo) / (hi - lo) * (bottom - top)).toFloat()
+
+    private fun updateGrid() {
+        big = sp(if (width / dp < 600) 13f else 18f)
+        top = big * 1.5f
+        bottom = height - small * 1.8f - if (lo < 0) big * 1.2f else 0f
+        axis = (lo.toInt()..hi.toInt() step 10).map { it.toString().replace('-', '−') to y(it.toDouble()) }
+    }
+
     private fun sp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
 
     fun show(bars: List<Bar>, average: Double?) {
         if (this.bars == bars && this.average == average) return
         this.bars = bars
         this.average = average
+        val high = maxOf(average ?: 0.0, bars.maxOfOrNull { it.value ?: 0.0 } ?: 0.0)
+        val low = minOf(average ?: 0.0, bars.minOfOrNull { it.value ?: 0.0 } ?: 0.0)
+        val nextHi = (ceil(high / 10) * 10).coerceIn(30.0, 60.0)
+        val nextLo = (floor(low / 10) * 10).coerceIn(-30.0, 0.0)
+        if (hi != nextHi || lo != nextLo) {
+            hi = nextHi
+            lo = nextLo
+            updateGrid()
+        }
         invalidate()
     }
 
@@ -36,23 +65,10 @@ class Bars(context: Context, private val slots: Int) : View(context) {
     }
 
     override fun onDraw(c: Canvas) {
-        // Scale in steps of 10. One extreme bar is cut off instead of flattening the rest.
-        val values = bars.mapNotNull { it.value } + listOfNotNull(average)
-        val hi = (ceil((values.maxOrNull() ?: 0.0) / 10) * 10).coerceIn(30.0, 60.0)
-        val lo = (floor((values.minOrNull() ?: 0.0) / 10) * 10).coerceIn(-30.0, 0.0)
-        val small = sp(13f)
-        val big = sp(if (width / dp < 600) 13f else 18f)
-        val left = small * 2.4f
-        val top = big * 1.5f
-        val bottom = height - small * 1.8f - if (lo < 0) big * 1.2f else 0f
-        fun y(v: Double) = (bottom - (v.coerceIn(lo, hi) - lo) / (hi - lo) * (bottom - top)).toFloat()
-
-        var v = lo
-        while (v <= hi) {
-            paint.color = if (v == 0.0) AXIS else GRID
-            c.drawRect(left, y(v) - dp / 2, width.toFloat(), y(v) + dp / 2, paint)
-            text(c, v.toInt().toString().replace('-', '−'), left - 6 * dp, y(v) + small * 0.35f, TEXT, small, Paint.Align.RIGHT)
-            v += 10
+        for ((label, pos) in axis) {
+            paint.color = if (label == "0") AXIS else GRID
+            c.drawRect(left, pos - dp / 2, width.toFloat(), pos + dp / 2, paint)
+            text(c, label, left - 6 * dp, pos + small * 0.35f, TEXT, small, Paint.Align.RIGHT)
         }
         val step = (width - left) / slots
         for ((i, b) in bars.withIndex()) {

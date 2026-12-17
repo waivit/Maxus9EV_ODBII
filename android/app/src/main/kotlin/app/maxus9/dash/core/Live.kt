@@ -152,6 +152,15 @@ class LiveReader(
     private var turn = 0
     private val asked = HashMap<Any, Long>()
 
+    // Retain the last successful, back-to-back pair, never two partial attempts.
+    private var mainPairAt: Long? = null
+    private var skipped = 0
+    private var packReadMs = 0L
+
+    // Keep freed BMS slots as quiet time rather than starting the next poll sooner.
+    // PACK_V has the same reply length and follows CURRENT on the same header.
+    val quietMs get() = skipped * packReadMs
+
     /** True at most once per [every] ms. */
     private fun due(what: Any, every: Long): Boolean {
         val t = clock()
@@ -162,6 +171,7 @@ class LiveReader(
 
     /** Returns how many values were read. 0 = the car answers nothing. */
     fun cycle(board: Board = Board.MAIN): Int {
+        skipped = 0
         val slow = SLOW[board]?.let { it[turn++ % it.size] }.orEmpty()
         // One header switch per ECU per cycle: all BMS reads, then the IMCU.
         val trip = if (board != Board.TEST || due("trip", TEST_TRIP_MS)) TRIP else emptyList()
@@ -170,23 +180,56 @@ class LiveReader(
         val plan = (slow + ALWAYS[board].orEmpty() + trip + odometer).sortedByDescending { it.ecu }
         var ok = 0
         var ecu = ""
-        fun read(p: Pid) {
-            val d = elm.read22(p.ecu, p.did) ?: return
-            store(p, p.decode(d) ?: return, d.getOrNull(p.bytes))
+        fun read(p: Pid): Boolean {
+            val start = if (p == Pid.PACK_V) clock() else 0L
+            val d = elm.read22(p.ecu, p.did) ?: return false
+            store(p, p.decode(d) ?: return false, d.getOrNull(p.bytes))
+            if (p == Pid.PACK_V) packReadMs = (clock() - start).coerceIn(0L, 100L)
             ok++
+            return true
         }
+        var highAt: Long? = null
         for (p in plan) {
             // Often, because a short 12 V dip is what the test board is for, and
             // this one works while the car is silent.
             if (board == Board.TEST && p.ecu != ecu) readSupply()
             ecu = p.ecu
-            read(p)
+            when (p) {
+                Pid.SOH -> {
+                    // Only thin existing SOH slots. A failed refresh leaves the old
+                    // timestamp intact, so the very next SOH slot retries.
+                    val last = values[p]
+                    if (last != null && clock() - last.at < SOH_MS) skipped++ else read(p)
+                }
+                Pid.CELL_MAX -> {
+                    mainPairAt = null
+                    if (read(p)) highAt = values[p]?.at
+                }
+                Pid.CELL_MIN -> if (read(p) && highAt != null) {
+                    val low = values.getValue(p)
+                    if (low.at - highAt <= Snapshot.PAIR_GAP &&
+                        values.getValue(Pid.CELL_MAX).value >= low.value) mainPairAt = highAt
+                }
+                else -> read(p)
+            }
         }
         if (board == Board.TEST) readSupply()
         // Cells change slowly: a few per cycle, each again after some seconds. -1 = highest and lowest.
         if (board == Board.BATTERY) (-1 until Module.DIDS.size).sortedBy { asked[it] ?: Long.MIN_VALUE }
             .take(CELLS_PER_CYCLE).filter { due(it, CELLS_MS) }.forEach { i ->
-                if (i < 0) { read(Pid.CELL_MAX); read(Pid.CELL_MIN) }
+                if (i < 0) {
+                    // Reuse only on entry to Battery. Main always samples at full rate.
+                    // Keep this slot occupied so the other 12 DIDs never advance.
+                    val at = mainPairAt
+                    mainPairAt = null
+                    if (at != null && clock() - at in 0L..Snapshot.PAIR_GAP) {
+                        asked[i] = at // next read is due from acquisition, not reuse
+                        skipped += 2
+                    } else {
+                        read(Pid.CELL_MAX)
+                        read(Pid.CELL_MIN)
+                    }
+                }
                 else elm.read22("7E5", Module.DIDS[i])?.let(Module::decode)?.let { modules[i] = it to clock(); ok++ }
             }
         return ok
@@ -202,6 +245,7 @@ class LiveReader(
     fun snapshot() = Snapshot(HashMap(values), HashMap(modules), clock)
 
     companion object {
+        private const val SOH_MS = 15_000L
         private const val CELLS_PER_CYCLE = 4
         private const val CELLS_MS = 4_000L         // about 5 s with the time of a cycle
         private const val ODOMETER_MS = 3_000L      // often enough to see when a km is full

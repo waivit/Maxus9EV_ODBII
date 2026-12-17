@@ -120,6 +120,18 @@ day so that devices in use can be counted. No ID, no VIN and no car data is sent
 count can be switched off on the Connection page. As with any website, GitHub sees the
 IP address.
 
+## Work with me
+I am open to working with companies and teams that build aftermarket ECU diagnostic tools:
+joining a team, a joint project, or remote freelance work.
+
+What this project shows:
+- Finding and checking undocumented UDS identifiers on a real car
+- Diagnostics over CAN, ISO-TP and ELM327: live data, reading trouble codes
+- An Android app in Kotlin, and ESP32 firmware in C
+- Safety by design: a read-only allowlist, and guards around the one write command
+
+Contact: [LinkedIn](https://www.linkedin.com/in/waivit-panishussadon-85887516a/)
+
 ## Support
 If this project helped you, you can [sponsor it on GitHub](https://github.com/sponsors/waivit).
 It pays for adapters, boards and test time. A star or a report from your own car helps too.

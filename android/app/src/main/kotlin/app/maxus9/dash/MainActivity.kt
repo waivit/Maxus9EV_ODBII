@@ -42,13 +42,13 @@ import android.widget.ScrollView
 import android.widget.TextView
 import app.maxus9.dash.core.Answer
 import app.maxus9.dash.core.Board
+import app.maxus9.dash.core.CarProfile
 import app.maxus9.dash.core.ClearPermit
 import app.maxus9.dash.core.ClearReport
 import app.maxus9.dash.core.ClearResult
 import app.maxus9.dash.core.ClearStep
 import app.maxus9.dash.core.Dtc
 import app.maxus9.dash.core.DtcClearer
-import app.maxus9.dash.core.DtcInfo
 import app.maxus9.dash.core.DtcReply
 import app.maxus9.dash.core.DtcRow
 import app.maxus9.dash.core.DtcScan
@@ -57,6 +57,7 @@ import app.maxus9.dash.core.Extremes
 import app.maxus9.dash.core.Fate
 import app.maxus9.dash.core.FreezeReply
 import app.maxus9.dash.core.Group
+import app.maxus9.dash.core.Identity
 import app.maxus9.dash.core.Module
 import app.maxus9.dash.core.Pid
 import app.maxus9.dash.core.Snapshot
@@ -95,6 +96,9 @@ class MainActivity : Activity() {
     }
 
     private val icons by lazy { DashIcons(this) }
+    private lateinit var cars: List<CarProfile>
+    private lateinit var car: CarProfile       // the chosen one
+    private var carLine: TextView? = null
     private lateinit var session: ObdSession
     private lateinit var updater: Updater
     private lateinit var status: TextView
@@ -138,7 +142,7 @@ class MainActivity : Activity() {
     private var displayedRows = emptyList<DtcRow>()
 
     private var reading = true                 // the user's start/stop choice, kept between runs
-    private var board = 0                      // index into BOARDS
+    private var board = 0                      // index into [boards]
     private var page = Page.LIVE
     private var scan: DtcScan? = null
     private var scanNote = ""
@@ -185,11 +189,11 @@ class MainActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         reading = prefs.getBoolean("reading", true)
-        board = prefs.getInt("board", 0).coerceIn(BOARDS.indices)
-        scale = TurnsPerKm(prefs.getFloat("learnedKm", 0f).toDouble(), prefs.getFloat("learnedTurns", 0f).toDouble()) { km, turns ->
-            prefs.edit().putFloat("learnedKm", km.toFloat()).putFloat("learnedTurns", turns.toFloat()).apply()
-        }
-        trip = Trip(scale)
+        cars = assets.list("cars").orEmpty().sorted()
+            .map { CarProfile.parse(assets.open("cars/$it").reader().use { r -> r.readText() }) }
+        car = cars.firstOrNull { it.id == prefs.getString("car", FIRST_CAR) } ?: cars.first { it.id == FIRST_CAR }
+        board = prefs.getInt("board", 0).coerceIn(boards.indices)
+        newTrip()
         session = ObdSession(::onPhase, ::onSnapshot, ::onScanStep, ::onScanDone, ::onClearDone, ::onFreezeDone) { line ->
             runOnUiThread { addLog(line) }
         }
@@ -198,6 +202,33 @@ class MainActivity : Activity() {
         checkIn = CheckIn(prefs) { line -> runOnUiThread { addLog(line) } }
         build()
         if (!hasPermission()) requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 1)
+    }
+
+    /** The distance is learned per car. The first car keeps the names used before there were several. */
+    private fun newTrip() {
+        val of = if (car.id == FIRST_CAR) "" else "." + car.id
+        scale = TurnsPerKm(prefs.getFloat("learnedKm$of", 0f).toDouble(), prefs.getFloat("learnedTurns$of", 0f).toDouble()) { km, turns ->
+            prefs.edit().putFloat("learnedKm$of", km.toFloat()).putFloat("learnedTurns$of", turns.toFloat()).apply()
+        }
+        trip = Trip(scale)
+    }
+
+    /** Nothing on the screen may come from the car before. */
+    private fun chooseCar(c: CarProfile) {
+        if (c === car || busy || updater.busy) return
+        stopRecording()
+        recordNote = ""
+        prefs.edit().putString("car", c.id).putInt("board", 0).apply()
+        car = c
+        board = 0
+        scan = null
+        cleared = null
+        scanNote = ""
+        forgetLines()
+        session.extremes.reset()
+        newTrip()
+        connect()
+        build()
     }
 
     // Reading runs only while the screen is visible.
@@ -255,7 +286,7 @@ class MainActivity : Activity() {
             bt == null -> setStatus("This device has no Bluetooth the app can use", RED)
             !hasPermission() -> setStatus("Bluetooth is not allowed yet · open Link", RED)
             !bt.isEnabled -> setStatus("Bluetooth is off · turn it on in the system settings", RED)
-            else -> chosenDevice(bt)?.let(session::start)
+            else -> chosenDevice(bt)?.let { session.start(it, car) }
                 ?: setStatus("No ELM327 chosen · open Link", RED)
         }
     }
@@ -282,7 +313,9 @@ class MainActivity : Activity() {
         Phase.CONNECTING -> setStatus("Connecting to the ELM327…", AMBER)
         Phase.WAITING -> setStatus("Cannot connect · trying again in $seconds s", RED)
         Phase.CAR_SILENT -> setStatus("ELM327 connected, but the car is silent · switch the car to READY", AMBER)
-    }.also { if (p == Phase.WAITING) { snapshot = null; showValues() } }
+        Phase.OTHER_CAR -> setStatus("This is not a ${car.name} · choose the car in Link", RED)
+        Phase.UNSURE -> setStatus("Reading, but the car did not say its model · values may be wrong", AMBER)
+    }.also { carLine?.update(carText()) }.also { if (p == Phase.WAITING) { snapshot = null; showValues() } }
 
     private fun onSnapshot(s: Snapshot) { snapshot = s; trip.add(s); record(s); showValues() }
 
@@ -394,7 +427,7 @@ class MainActivity : Activity() {
             ready.isEmpty() || ready.size != permits.size -> "Not cleared · the scan is older than 5 minutes, scan again"
             !saveBeforeClear(s, ready) -> "Not cleared · the old codes could not be saved first"
             !session.clear(ready) -> "Not cleared · the ELM327 is not connected"
-            else -> { clearing = t; "Checking that this is a parked MAXUS 9…" }
+            else -> { clearing = t; "Checking that this is a parked ${car.name}…" }
         }
         build()
     }
@@ -555,6 +588,7 @@ class MainActivity : Activity() {
         history.clear()
         scanStep = null
         updateLine = null
+        carLine = null
         regenLine = null
         tripBars = null
         powerBar = null
@@ -562,7 +596,7 @@ class MainActivity : Activity() {
         tiles.clear()
         moduleViews.clear()
         recordLine = null
-        session.board = if (page == Page.LIVE) BOARDS[board].first else Board.IDLE
+        session.board = if (page == Page.LIVE) boards[board].first else Board.IDLE
         if (session.board != Board.TEST) stopRecording()
         val root = column().apply {
             setBackgroundColor(NIGHT)
@@ -574,12 +608,13 @@ class MainActivity : Activity() {
             setPadding(inset, 0, inset, 0)
         }
         val title = when (page) {
-            Page.LIVE -> BOARDS[board].second
+            Page.LIVE -> boards[board].second
             Page.DIAG -> "Diagnostics"
             Page.INFO -> "Connection"
         }
         bar.addView(TextView(this).apply {
-            text = if (phone()) "MAXUS  9" else "MAXUS  9      /      $title"
+            val name = car.name.replace(" ", "  ")
+            text = if (phone()) name else "$name      /      $title"
             setTextColor(Color.WHITE)
             textSize = if (phone()) 14f else 17f
             typeface = Typeface.DEFAULT_BOLD
@@ -611,10 +646,10 @@ class MainActivity : Activity() {
     private fun navigation() = LinearLayout(this).apply {
         val selected = when (page) {
             Page.LIVE -> board
-            Page.DIAG -> BOARDS.size
-            Page.INFO -> BOARDS.size + 1
+            Page.DIAG -> boards.size
+            Page.INFO -> boards.size + 1
         }
-        val labels = BOARDS.map { it.second } + listOf("Scan", if (updater.state == Update.AVAILABLE) "Update" else "Link")
+        val labels = boards.map { it.second } + listOf("Scan", if (updater.state == Update.AVAILABLE) "Update" else "Link")
         for ((i, label) in labels.withIndex()) {
             val active = selected == i
             val color = if (active) BLUE else MUTED
@@ -627,11 +662,11 @@ class MainActivity : Activity() {
                 setOnClickListener {
                     if (active) return@setOnClickListener
                     target = null
-                    if (i < BOARDS.size) {
+                    if (i < boards.size) {
                         page = Page.LIVE
                         if (board == i) build() else showBoard(i)
                     } else {
-                        page = if (i == BOARDS.size) Page.DIAG else Page.INFO
+                        page = if (i == boards.size) Page.DIAG else Page.INFO
                         build()
                     }
                 }
@@ -640,7 +675,8 @@ class MainActivity : Activity() {
                     gravity = Gravity.CENTER
                     setTextColor(color)
                     textSize = if (stacked) 11f else 16f
-                    val icon = icons.get(i, color)
+                    // A car without some pages still gets the right pictures.
+                    val icon = icons.get(if (i < boards.size) boards[i].first.ordinal else BOARDS.size + i - boards.size, color)
                     compoundDrawablePadding = dp(if (stacked) 3 else 8)
                     if (stacked) setCompoundDrawables(null, icon, null, null)
                     else setCompoundDrawables(icon, null, null, null)
@@ -651,7 +687,7 @@ class MainActivity : Activity() {
     }
 
     private fun liveView(): View {
-        val body = when (BOARDS[board].first) {
+        val body = when (boards[board].first) {
             Board.BATTERY -> batteryView()
             Board.DRIVE -> mainView(true)
             Board.TRIP -> tripView()
@@ -661,8 +697,19 @@ class MainActivity : Activity() {
         return SwipeFrame(this) { step -> showBoard(board + step) }.apply { addView(body) }
     }
 
+    /** The pages this car has values for. */
+    private val boards get() = BOARDS.filter { (b, _) -> when (b) {
+        Board.BATTERY -> car.modules != null || car.has(Pid.CELL_MAX, Pid.CELL_MIN)
+        Board.DRIVE -> car.has(Pid.MOTOR_RPM)
+        Board.TRIP -> car.has(Pid.CURRENT, Pid.PACK_V, Pid.MOTOR_RPM, Pid.ODOMETER)
+        Board.TEST -> car.has(Pid.DCDC_V, Pid.IMCU_12V)
+        else -> true
+    } }
+
+    private fun List<Pair<String, String>>.ofCar() = filter { (key, _) -> car.has(*NEEDS[key] ?: emptyArray()) }
+
     private fun showBoard(i: Int) {
-        if (i == board || i !in BOARDS.indices) return
+        if (i == board || i !in boards.indices) return
         board = i
         prefs.edit().putInt("board", i).apply()
         build()
@@ -703,7 +750,7 @@ class MainActivity : Activity() {
         powerBar = Gauge(context, listOf(-60, 0, 60, 120, 180), BLUE, GREEN).also { power.addView(it) }
         val second = if (drive) tile(T_RPM, 112, "MOTOR SPEED") else tile(T_SOC, 112)
         if (drive) {
-            regenLine = second.line("", GREEN, 16f)
+            if (car.has(Pid.REGEN)) regenLine = second.line("", GREEN, 16f)
         } else {
             socBar = Gauge(context, listOf(0, 50, 100), GREEN, GREEN).also { second.addView(it) }
         }
@@ -717,8 +764,9 @@ class MainActivity : Activity() {
             primary.section(second, 1f)
         }
         section(primary, if (horizontal && roomy()) 2.35f else 1.5f)
+        val metrics = (if (drive) DRIVE_TILES else SMALL).ofCar()
+        if (metrics.isEmpty()) return@apply
         rule()
-        val metrics = if (drive) DRIVE_TILES else SMALL
         section(grid(metrics, if (roomy()) metrics.size else if (horizontal) 4 else 2,
             if (drive) 36 else 26), 1f)
     }
@@ -728,13 +776,16 @@ class MainActivity : Activity() {
         var initialized = false
     }
     private fun batteryView() = column().apply {
-        val top = LinearLayout(context)
-        top.cell(tile(T_CELL_MAX, 46, "High"))
-        top.cell(tile(T_SPREAD, 46, "Spread"))
-        top.cell(tile(T_CELL_MIN, 46, "Low"))
-        section(top, if (wide()) 1.4f else 1f)
-        line("Bar: cell difference inside each module, 0–${SpreadBar.FULL_MV} mV · unconfirmed", AMBER, if (phone()) 12f else 14f)
-        for (row in Module.DIDS.indices.chunked(if (wide()) 4 else if (tight()) 3 else 2)) {
+        if (car.has(Pid.CELL_MAX, Pid.CELL_MIN)) {
+            val top = LinearLayout(context)
+            top.cell(tile(T_CELL_MAX, 46, "High"))
+            top.cell(tile(T_SPREAD, 46, "Spread"))
+            top.cell(tile(T_CELL_MIN, 46, "Low"))
+            section(top, if (wide()) 1.4f else 1f)
+        }
+        val modules = car.modules ?: return@apply
+        line("Bar: cell difference inside each module, 0–${SpreadBar.FULL_MV} mV" + if (modules.confirmed) "" else " · unconfirmed", AMBER, if (phone()) 12f else 14f)
+        for (row in modules.dids.indices.chunked(if (wide()) 4 else if (tight()) 3 else 2)) {
             val line = LinearLayout(context)
             for (i in row) {
                 val box = column().apply {
@@ -837,7 +888,7 @@ class MainActivity : Activity() {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.section(grid(listOf(T_DCDC_V to "DC/DC", T_IMCU_V to "IMCU", T_OBD_V to "OBD plug"), 3, 46), 1f)
         col.rule()
-        col.section(grid(TEST_TILES, if (roomy()) 6 else if (wide()) 3 else 2, 28),
+        col.section(grid(TEST_TILES.ofCar(), if (roomy()) 6 else if (wide()) 3 else 2, 28),
             if (roomy()) 1f else if (wide()) 1.6f else 2.5f)
         col.rule()
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -901,7 +952,8 @@ class MainActivity : Activity() {
         if (!changed && lowClock.timeZone == zone) return checkNotNull(lowText)
         lowClock.timeZone = zone
         val sources = listOf("DC-DC", "IMCU", "OBD")
-        return lowTimes.indices.joinToString(" · ", "Unconfirmed values · time of each low: ") { i ->
+        val note = if (CSV.all { car[it]?.confirmed != false }) "Time" else "Unconfirmed values · time"
+        return lowTimes.indices.joinToString(" · ", "$note of each low: ") { i ->
             sources[i] + " " + (lowTimes[i]?.let { lowClock.format(Date(it)) } ?: "--")
         }.also { lowText = it }
     }
@@ -977,7 +1029,7 @@ class MainActivity : Activity() {
             val level = s?.get(Pid.REGEN)?.toInt()
             if (lastRegen != level || level == null) {
                 lastRegen = level
-                val label = level?.let { REGEN_LABELS[it] }
+                val label = level?.let { car[Pid.REGEN]?.labels?.get(it) }
                 set(T_REGEN, label)
                 regenLine?.update(if (level == null) "Regen  --" else "▪ ".repeat(level + 1) + " $label regen")
             }
@@ -989,7 +1041,7 @@ class MainActivity : Activity() {
             lastSoc = raw
             val soc = s?.dashSoc
             set(T_SOC, soc?.let { (if (it.compared) "" else "~") + it.percent }, units = " %")
-            tiles[T_SOC]?.name?.update("BATTERY  ·  EST." + (soc?.let { "        Raw %.1f %%".fmt(it.raw) } ?: ""))
+            tiles[T_SOC]?.name?.update(if (car.dashFit == null) "BATTERY" else "BATTERY  ·  EST." + (soc?.let { "        Raw %.1f %%".fmt(it.raw) } ?: ""))
             socBar?.value = soc?.percent?.toDouble()
         }
         metric(T_AMP, s?.get(Pid.CURRENT)) { "%.1f A".fmt(it) }
@@ -1034,8 +1086,7 @@ class MainActivity : Activity() {
                 addView(scanButton)
             }
             val systems = column()
-            for ((id, label) in listOf("7E5" to "Battery management", "7E3" to "Motor controller",
-                "7E4" to "Charger & DC/DC", "7DF" to "Standard OBD")) {
+            for ((id, label) in car.ecus.map { it.id to it.about } + (DtcScan.FUNCTIONAL to "Standard OBD")) {
                 systems.rule()
                 systems.line("$id      $label", BLUE, 18f).setPadding(0, dp(14), 0, dp(14))
             }
@@ -1103,7 +1154,7 @@ class MainActivity : Activity() {
         codes.line(if (t.all) "CLEAR ALL CODES" else "CLEAR THIS CODE", AMBER, 18f)
         for ((r, c) in t.codes) {
             codes.line(row(r, c), Color.WHITE, if (t.all) 18f else 22f)
-            DtcInfo.meaning(r.ecu, c.code)?.let { codes.line(it, MUTED) }
+            car.meaning(r.ecu, c.code)?.let { codes.line(it, MUTED) }
         }
         if (t.all) codes.line("This erases every code in " + t.ecus.joinToString(", ") { it.name } +
             ", including codes not tested yet", AMBER)
@@ -1201,7 +1252,7 @@ class MainActivity : Activity() {
                 r.group == Group.HISTORY -> Color.WHITE
                 else -> MUTED
             }
-            val text = DtcInfo.meaning(r.reply.ecu, c.code) ?: "No checked meaning yet, ask a workshop"
+            val text = car.meaning(r.reply.ecu, c.code) ?: "No checked meaning yet, ask a workshop"
             val line = if (phone()) column().apply {
                 val heading = LinearLayout(context)
                 val code = heading.line("${r.no}   ${c.code}     ${r.ecu}", color, 16f)
@@ -1260,15 +1311,16 @@ class MainActivity : Activity() {
             val clear = button(if (phone()) "Clear one" else "Clear this code") {
                 selected()?.let { ask(Target(listOf(it.reply to it.dtc), false)) }
             }
+            val mayClear = DtcClearer.allowed(car)
             bar.addView(stored)
-            bar.addView(clear)
+            if (mayClear) bar.addView(clear)
             updateSelection = {
                 val p = selected()
                 stored.isEnabled = p != null && !busy && !updater.busy
                 clear.isEnabled = p != null && !busy && s.clearable.any { it === p.reply }
             }
             updateSelection?.invoke()
-            bar.addView(button(if (phone()) "Clear all" else "Clear all codes") { ask(Target(all, true)) }.apply { isEnabled = all.isNotEmpty() && !busy })
+            if (mayClear) bar.addView(button(if (phone()) "Clear all" else "Clear all codes") { ask(Target(all, true)) }.apply { isEnabled = all.isNotEmpty() && !busy })
         }
         bar.addView(button(if (details) "Hide details" else "Details") {
             details = !details
@@ -1292,7 +1344,7 @@ class MainActivity : Activity() {
                 "Unknown: not tested since the car was started", MUTED)
             guide.line("Mileage: the scan does not give the mileage of a code. The car may keep it in the stored data, " +
                 "whose layout is not known yet", MUTED)
-            guide.line(DtcInfo.SOURCE, MUTED)
+            if (car.codeSource.isNotEmpty()) guide.line(car.codeSource, MUTED)
         }
         if (s.untested > 0) guide.line("Not tested yet: not a fault", MUTED)
         if (rows.isNotEmpty()) guide.line("Status bytes: " +
@@ -1360,10 +1412,12 @@ class MainActivity : Activity() {
             }
         }
         col.rule()
-        val m = resources.displayMetrics
-        val c = resources.configuration
-        line("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}")
-        line("Screen ${m.widthPixels}×${m.heightPixels} px · ${c.screenWidthDp}×${c.screenHeightDp} dp")
+        line("Car", Color.WHITE, 24f)
+        for (c in cars) col.addView(button((if (c === car) "✓ " else "") + c.name + c.also.let { if (it.isEmpty()) "" else " · $it" }) {
+            chooseCar(c)
+        }.apply { isEnabled = !busy && !updater.busy }, LinearLayout.LayoutParams(-2, -2))
+        carLine = line(carText(), MUTED)
+        col.rule()
         line("App ${packageManager.getPackageInfo(packageName, 0).versionName} · read-only, except for clearing codes you confirm yourself")
 
         updateLine = line(updateText(), if (updater.state == Update.AVAILABLE) AMBER else MUTED)
@@ -1380,11 +1434,23 @@ class MainActivity : Activity() {
             setOnCheckedChangeListener { _, on -> checkIn.enabled = on; if (on) checkIn.runIfDue() }
         }, LinearLayout.LayoutParams(-2, -2))
 
+        val m = resources.displayMetrics
+        val c = resources.configuration
+        line("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}")
+        line("Screen ${m.widthPixels}×${m.heightPixels} px · ${c.screenWidthDp}×${c.screenHeightDp} dp")
+
         val log = column()
         log.line("Latest commands  ·  newest first", Color.WHITE, 20f)
         logView = log.line(logLines.reversed().joinToString("\n"), BLUE, 14f).apply { typeface = Typeface.MONOSPACE }
         val body = split(col, log).apply { gravity = Gravity.TOP }
         return ScrollView(this).apply { addView(body) }
+    }
+
+    private fun carText() = "${car.count(true)} values confirmed in a car, ${car.count(false)} not yet · " + when (session.identity) {
+        Identity.ASKING -> "model not checked yet"
+        Identity.SAME -> "the car says it is this model"
+        Identity.OTHER -> "the car on the plug is another model"
+        Identity.UNKNOWN -> "the car did not say its model"
     }
 
     private fun button(label: String, onClick: () -> Unit) = Button(this).apply {
@@ -1422,7 +1488,7 @@ class MainActivity : Activity() {
     private fun String.fmt(vararg a: Any) = String.format(Locale.US, this, *a)
 
     private companion object {
-        val REGEN_LABELS = listOf("Low", "Medium", "High")
+        const val FIRST_CAR = "maxus9"
         val HINTS = listOf("OBD", "ELM", "VLINK", "V-LINK")
         const val HOLD = "Hold for 2 seconds to clear"
         const val INTRO = "Trouble codes are read only when you press Scan · use it while parked · " +
@@ -1460,6 +1526,15 @@ class MainActivity : Activity() {
             T_LOAD to "Load / temp", T_FLAGS to "Fault flags", T_INSULATION to "HV insulation")
         val CSV = listOf(Pid.DCDC_V, Pid.IMCU_12V, Pid.OBD_12V, Pid.DCDC_A, Pid.DCDC_W, Pid.DCDC_LOAD,
             Pid.DCDC_TEMP, Pid.DCDC_FLAGS, Pid.INSULATION)
+        /** What a small tile needs. A car without it does not get the tile. */
+        val NEEDS = mapOf(
+            T_RPM to arrayOf(Pid.MOTOR_RPM), T_SOH to arrayOf(Pid.SOH), T_AUX to arrayOf(Pid.AUX_12V),
+            T_TEMP to arrayOf(Pid.TEMP_LO, Pid.TEMP_HI), T_SPREAD to arrayOf(Pid.CELL_MAX, Pid.CELL_MIN),
+            T_MOTOR_TEMP to arrayOf(Pid.MOTOR_TEMP), T_TORQUE to arrayOf(Pid.TORQUE),
+            T_ODO to arrayOf(Pid.ODOMETER), T_REGEN to arrayOf(Pid.REGEN),
+            T_DCDC_A to arrayOf(Pid.DCDC_A), T_DCDC_W to arrayOf(Pid.DCDC_W),
+            T_LOAD to arrayOf(Pid.DCDC_LOAD, Pid.DCDC_TEMP), T_FLAGS to arrayOf(Pid.DCDC_FLAGS),
+            T_INSULATION to arrayOf(Pid.INSULATION))
         const val LOW_V = 9.0
         val BOARDS = listOf(Board.MAIN to "Overview", Board.BATTERY to "Battery", Board.DRIVE to "Drive",
             Board.TRIP to "Energy", Board.TEST to "12 V")

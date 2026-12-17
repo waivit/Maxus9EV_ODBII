@@ -13,15 +13,21 @@ app for the car screen, two ESP32 devices and a set of Python scripts.
 > **Unofficial.** Not affiliated with SAIC, MAXUS or MG. Tested on one car. You use
 > it at your own risk. It does not replace a workshop.
 
-## MAXUS 9 Dash, the Android app
+## EV Dash, the Android app
 Runs on an Android box or phone and talks to a Bluetooth Classic ELM327. Written in
-Kotlin with no third-party libraries.
+Kotlin with no third-party libraries. Until 0.8.2 it was called MAXUS 9 Dash.
+
+- **One app, several cars:** everything about a car is in one data file, its
+  [profile](docs/car-profiles.md). The MAXUS 9 is the only one so far. The app asks the
+  car for its model and shows nothing if it is not the chosen one
 
 - **Live values:** power, charge, cell voltages with cell numbers, 12 battery
   modules, motor, regen level, odometer
 - **Fault codes:** read on request, sorted into recent and history, with a meaning
   for each code checked so far
-- **12 V test:** DC-DC converter, voltage at three places, lowest values, CSV
+- **Trip energy:** kWh/100 km in bars of 5 minutes, estimated from pack power, motor
+  turns and the odometer
+- **12 V page:** DC-DC converter, voltage at three places, lowest values, CSV
   recording
 - **Clear codes:** one or all, behind the guards described below
 - **Updates itself** from this repo's releases, after you press the button
@@ -31,8 +37,8 @@ Kotlin with no third-party libraries.
 system settings, set the car to READY. Needs Android 8.0 or later. Manual:
 [`docs/android-app.md`](docs/android-app.md).
 
-**Status:** live values, the code scan and the battery modules have been used in the
-car. The 12 V test board and clearing codes have **not** been used in the car yet.
+**Status:** live values, the code scan, the battery modules, trip energy and the 12 V page
+have been used in the car. Clearing codes has **not** been used in the car yet.
 [`docs/findings/00-hypotheses.md`](docs/findings/00-hypotheses.md) tracks every open claim.
 
 ## What was found
@@ -117,7 +123,7 @@ cd src && python reader.py
 The app has no account, no adverts and no analytics library. It goes online for two
 things, both on GitHub: to look for a new version, and to download one tiny file once a
 day so that devices in use can be counted. No ID, no VIN and no car data is sent. The
-count can be switched off on the Connection page. As with any website, GitHub sees the
+count can be switched off on the Link page. As with any website, GitHub sees the
 IP address.
 
 ## Work with me

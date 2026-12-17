@@ -84,7 +84,7 @@ class CoreTest {
         var now = 0L
         val log = mutableListOf<String>()
         val elm = Elm327(link, { log += it }, { now }, { now += it })
-        val live = LiveReader(elm, { now })
+        val live = LiveReader(elm, MAXUS9, { now })
     }
 
     @Test fun liveValues() {
@@ -117,9 +117,9 @@ class CoreTest {
         }
         val trip = setOf("B043", "B042", "B402", "E101")      // counted on every board
         val (bat, s) = dids(Board.BATTERY, 4)
-        assertEquals(Module.DIDS.toSet() + setOf("B058", "B059") + trip, bat)
+        assertEquals(MAXUS9.modules!!.dids.toSet() + setOf("B058", "B059") + trip, bat)
         assertEquals(0x67, s.cellNumber(Pid.CELL_MAX)); assertEquals(0x25, s.cellNumber(Pid.CELL_MIN))
-        assertTrue(Module.DIDS.indices.all { s.module(it) != null })
+        assertTrue(MAXUS9.modules!!.dids.indices.all { s.module(it) != null })
         val (drive, d) = dids(Board.DRIVE, 3)
         assertEquals(setOf("B043", "B042", "B402", "B401", "B480", "B405", "E101"), drive)
         assertEquals(1.0, d[Pid.REGEN]!!, 0.0); assertEquals(48.0, d[Pid.MOTOR_TEMP]!!, 0.0)
@@ -129,11 +129,11 @@ class CoreTest {
 
     @Test fun moduleDecoding() {
         // Captured at the car (notes 11): B001 = 3.600 / 3.607 V, 33.5 / 33.0 C with the MG formulas.
-        val m = Module.decode(intArrayOf(0x14, 0x50, 0x14, 0x5E, 0x93, 0x92, 0xA6))!!
+        val m = MAXUS9.modules!!.decode(intArrayOf(0x14, 0x50, 0x14, 0x5E, 0x93, 0x92, 0xA6))!!
         assertEquals(3.600, m.v1, 1e-9); assertEquals(3.607, m.v2, 1e-9)
         assertEquals(33.5, m.t1, 1e-9); assertEquals(33.0, m.t2, 1e-9)
-        assertNull(Module.decode(intArrayOf(0x14, 0x50, 0x14, 0x5E, 0x93)))
-        assertNull(Module.decode(IntArray(7) { 0xFF })); assertNull(Module.decode(IntArray(7)))
+        assertNull(MAXUS9.modules!!.decode(intArrayOf(0x14, 0x50, 0x14, 0x5E, 0x93)))
+        assertNull(MAXUS9.modules!!.decode(IntArray(7) { 0xFF })); assertNull(MAXUS9.modules!!.decode(IntArray(7)))
         val r = Rig(DemoLink()); r.elm.init(); repeat(4) { r.live.cycle(Board.BATTERY) }
         assertEquals(7.0, m.spreadMv, 1e-9)
         val s = r.live.snapshot(); r.now += Snapshot.MODULE_AGE + 1
@@ -142,10 +142,10 @@ class CoreTest {
 
     @Test fun currentSign() {
         // Captured 2026-07-16 (note 04): 9C92 = +2.05 A while discharging.
-        assertEquals(2.05, Pid.CURRENT.decode(intArrayOf(0x9C, 0x92))!!, 1e-6)
-        assertEquals(0.0, Pid.MOTOR_RPM.decode(intArrayOf(0x7F, 0xFF))!!, 0.0)
-        assertNull(Pid.PACK_V.decode(intArrayOf(0xFF, 0xFE)))
-        assertNull(Pid.PACK_V.decode(intArrayOf(0x06)))
+        assertEquals(2.05, MAXUS9[Pid.CURRENT]!!.decode(intArrayOf(0x9C, 0x92))!!, 1e-6)
+        assertEquals(0.0, MAXUS9[Pid.MOTOR_RPM]!!.decode(intArrayOf(0x7F, 0xFF))!!, 0.0)
+        assertNull(MAXUS9[Pid.PACK_V]!!.decode(intArrayOf(0xFF, 0xFE)))
+        assertNull(MAXUS9[Pid.PACK_V]!!.decode(intArrayOf(0x06)))
     }
 
     @Test fun blockedCommandIsNeverWritten() {
@@ -180,7 +180,7 @@ class CoreTest {
     // ---- DTC scan ----
     @Test fun scanAsksOnlyForProblems() {
         val r = Rig(DemoLink()); r.elm.init()
-        val s = DtcReader(r.elm).scan()
+        val s = DtcReader(r.elm, MAXUS9.ecus).scan()
         assertEquals(3, r.link.sent.count { it == "19 02 AF" }); assertFalse("19 02 FF" in r.link.sent)
         assertEquals(listOf("P1D65-01", "P1FC1-03", "U1563-16"), s.replies[2].codes.map { it.code })
         assertEquals(0, s.untested)
@@ -205,7 +205,7 @@ class CoreTest {
             override fun reply(cmd: String) = super.reply(if (cmd == "19 02 AF") "19 02 FF" else cmd)
         })
         r.elm.init()
-        val s = DtcReader(r.elm).scan()
+        val s = DtcReader(r.elm, MAXUS9.ecus).scan()
         val ccu = s.replies.single { it.ecu == "7E4" }
         assertEquals(listOf("P1D65-01", "P1D83-1C", "P1FC1-03", "P1FEF-87", "U1563-16", "U2001-42", "U2002-42", "U2005-41"),
             ccu.codes.map { it.code })
@@ -228,7 +228,7 @@ class CoreTest {
                 return if (cmd.startsWith("AT")) "OK" else reply(hdr, cmd) ?: "NO DATA"
             }
         })
-        return DtcReader(r.elm).scan()
+        return DtcReader(r.elm, MAXUS9.ecus).scan()
     }
 
     @Test fun scanOutcomes() {
@@ -279,10 +279,10 @@ class CoreTest {
                 return super.reply(cmd)
             }
         })
-        val scan = r.elm.init().let { DtcReader(r.elm).scan() }
+        val scan = r.elm.init().let { DtcReader(r.elm, MAXUS9.ecus).scan() }
         fun code(c: String) = scan.replies.flatMap { it.codes }.single { it.code == c }
         fun permit(c: String?, ecu: String = "7E4") = ClearPermit.issue(scan, ecu, c?.let(::code))
-        fun run(vararg p: ClearPermit?) = DtcClearer(r.elm) { r.now += it }.run(p.map { it!! })
+        fun run(vararg p: ClearPermit?) = DtcClearer(r.elm, MAXUS9) { r.now += it }.run(p.map { it!! })
         val sent get() = r.link.sent.filter { it.startsWith("14") || it.startsWith("04") }
     }
 
@@ -533,16 +533,16 @@ class CoreTest {
         val r = Rig(DemoLink()); r.elm.init()
         repeat(40) { r.live.cycle(Board.BATTERY); r.now += 1000 }
         assertEquals(7, r.link.sent.count { it == "22 B0 58" })
-        for (did in Module.DIDS) assertEquals(did, 2, r.link.sent.count { it == "22 ${did.take(2)} ${did.drop(2)}" })
+        for (did in MAXUS9.modules!!.dids) assertEquals(did, 2, r.link.sent.count { it == "22 ${did.take(2)} ${did.drop(2)}" })
     }
 
     /** Raw value and dash side by side at the car: 2026-07-17, 2026-08-14, 2026-12-16. */
     @Test fun chargeAsOnTheDash() {
         for ((raw, dash) in listOf(45.2 to 49, 47.7 to 51, 48.2 to 52, 75.2 to 80)) {
-            assertEquals(dash, DashSoc(raw).percent); assertTrue(DashSoc(raw).compared)
+            assertEquals(dash, DashSoc(raw, MAXUS9.dashFit).percent); assertTrue(DashSoc(raw, MAXUS9.dashFit).compared)
         }
-        for (raw in listOf(0.0, 20.0, 44.9, 76.1, 100.0)) assertFalse(DashSoc(raw).compared)
-        assertEquals(100, DashSoc(100.0).percent)
+        for (raw in listOf(0.0, 20.0, 44.9, 76.1, 100.0)) assertFalse(DashSoc(raw, MAXUS9.dashFit).compared)
+        assertEquals(100, DashSoc(100.0, MAXUS9.dashFit).percent)
     }
 
     @Test fun tableKeepsUntestedLast() {
@@ -560,7 +560,7 @@ class CoreTest {
     @Test fun testBoard() {
         val r = Rig(DemoLink()); r.elm.init()
         val ex = Extremes { r.now }
-        val live = LiveReader(r.elm, { r.now }, ex::add)
+        val live = LiveReader(r.elm, MAXUS9, { r.now }, ex::add)
         repeat(3) { assertTrue(live.cycle(Board.TEST) > 0) }
         val s = live.snapshot()
         assertEquals(14.125, s[Pid.DCDC_V]!!, 1e-9); assertEquals(13.9, s[Pid.IMCU_12V]!!, 1e-9)
@@ -596,7 +596,7 @@ class CoreTest {
             override fun reply(cmd: String) = if (cmd == "ATRV") volts else super.reply(cmd)
         }); r.elm.init()
         val ex = Extremes { r.now }
-        val live = LiveReader(r.elm, { r.now }, ex::add)
+        val live = LiveReader(r.elm, MAXUS9, { r.now }, ex::add)
         assertEquals("the car itself is silent", 0, live.cycle(Board.TEST))
         assertEquals(12.4, live.snapshot()[Pid.OBD_12V]!!, 0.0)
         r.now = 5000; volts = "8.7V"; live.cycle(Board.TEST); volts = "14.1"; live.cycle(Board.TEST)
@@ -650,8 +650,8 @@ class CoreTest {
     @Test fun meaningsDependOnTheEcu() {
         for (k in listOf("7E4 P1D65-01", "7E4 P1FC1-03", "7E5 U1563-16", "7E5 P1E48-00", "7E3 U1563-16", "7E3 P1C73-00", "7E3 P3191-00",
             "7E3 P316D-00", "7E3 P3194-16", "7E3 P1DC0-00", "7E3 P1623-96", "7E3 U1269-87", "7E3 U1782-87"))
-            assertNotNull(k, DtcInfo.meaning(k.take(3), k.drop(4)))
-        assertNull(DtcInfo.meaning("7E5", "P1DC0-00")); assertNull(DtcInfo.meaning("7E3", "P1DC0-01"))
+            assertNotNull(k, MAXUS9.meaning(k.take(3), k.drop(4)))
+        assertNull(MAXUS9.meaning("7E5", "P1DC0-00")); assertNull(MAXUS9.meaning("7E3", "P1DC0-01"))
     }
 
     @Test fun deadLinkIsReported() {

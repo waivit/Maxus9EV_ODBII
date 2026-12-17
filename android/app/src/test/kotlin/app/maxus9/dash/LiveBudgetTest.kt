@@ -21,7 +21,7 @@ class LiveBudgetTest {
             }
         }
         val elm = Elm327(link, {}, { now }, { now += it }).also { it.init(); writes.clear() }
-        val live = LiveReader(elm, { now })
+        val live = LiveReader(elm, MAXUS9, { now })
 
         /** One round and the pause after it, as in ObdSession. */
         fun round(board: Board): Snapshot {
@@ -56,7 +56,7 @@ class LiveBudgetTest {
                 assertNotNull("$board $latency", s.powerKw); assertNotNull(s[Pid.MOTOR_RPM])
                 for (p in pids) assertNotNull("$board $p", s[p])
                 if (board != Board.DRIVE) assertNotNull(s.spreadMv)
-                if (board == Board.BATTERY) assertTrue(Module.DIDS.indices.all { s.module(it) != null })
+                if (board == Board.BATTERY) assertTrue(MAXUS9.modules!!.dids.indices.all { s.module(it) != null })
             }
         }
     }
@@ -83,7 +83,7 @@ class LiveBudgetTest {
         assertEquals("the cells are 2 s old", 1, r.count("B0 58"))
         r.round(Board.BATTERY)
         repeat(3) { r.round(Board.MAIN); r.round(Board.BATTERY) }
-        for (did in Module.DIDS) assertEquals(did, 1, r.count("${did.take(2)} ${did.drop(2)}"))
+        for (did in MAXUS9.modules!!.dids) assertEquals(did, 1, r.count("${did.take(2)} ${did.drop(2)}"))
         assertEquals(1, r.count("B0 61"))
     }
 

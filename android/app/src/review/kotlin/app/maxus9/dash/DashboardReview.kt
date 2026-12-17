@@ -34,6 +34,7 @@ class DashboardReview {
         val build = cls.getDeclaredMethod("build").apply { isAccessible = true }
         val bind = cls.getDeclaredMethod("onSnapshot", Snapshot::class.java).apply { isAccessible = true }
         val session = field("session").get(a) as ObdSession
+        val car = field("car").get(a) as CarProfile
         // Deterministic low timestamps for pixel comparisons.
         Extremes::class.java.getDeclaredField("wall").apply { isAccessible = true }
             .set(session.extremes, { 1700000000000L })
@@ -57,7 +58,7 @@ class DashboardReview {
         }
         val elm = Elm327(link, {}, { now }, { now += it })
         elm.init()
-        val live = LiveReader(elm, { now }, session.extremes::add)
+        val live = LiveReader(elm, car, { now }, session.extremes::add)
         put("statusText", "Reading from the car")
         put("statusColor", 0xff5de6bc.toInt())
         val report = StringBuilder("board,median_us,p95_us,bind_median_us,layout_passes\n")
@@ -93,7 +94,7 @@ class DashboardReview {
                     samples[Pid.MOTOR_RPM] = Reading(listOf(4210.0, 3620.0, 0.0)[j], now, null)
                     samples[Pid.PACK_V] = Reading(listOf(400.5, 404.0, 407.5)[j], now, null)
                     samples[Pid.SOC] = Reading(if (j == 2) 75.2 else 68.2, now, null)
-                    bind.invoke(a, Snapshot(samples, emptyMap(), { now }))
+                    bind.invoke(a, Snapshot(samples, emptyMap(), { now }, car.dashFit))
                     save(j + 1)
                 }
             }
@@ -111,7 +112,7 @@ class DashboardReview {
         build.invoke(a)
         save(6)
         page(1)
-        val scan = DtcReader(elm).scan()
+        val scan = DtcReader(elm, car.ecus).scan()
         put("scan", scan)
         build.invoke(a)
         save(9)
@@ -143,7 +144,7 @@ class DashboardReview {
         build.invoke(a)
         save(14)
         val permit = checkNotNull(ClearPermit.issue(complete, selected.reply.ecu, selected.dtc))
-        val result = DtcClearer(elm) { now += it }.run(listOf(permit))
+        val result = DtcClearer(elm, car) { now += it }.run(listOf(permit))
         put("cleared", target to result)
         put("scan", result.after)
         build.invoke(a)

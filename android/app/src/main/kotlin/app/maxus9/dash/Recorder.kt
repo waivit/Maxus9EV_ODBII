@@ -52,14 +52,16 @@ class Recorder(private val app: Context, private val log: (String) -> Unit) {
             place = f.path
             return f.outputStream()
         }
-        place = "Download/MAXUS9/$name"
+        place = "$FOLDER/$name"
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, name)
             put(MediaStore.Downloads.MIME_TYPE, "text/csv")
-            put(MediaStore.Downloads.RELATIVE_PATH, "Download/MAXUS9")
+            put(MediaStore.Downloads.RELATIVE_PATH, FOLDER)
         }
         val uri = app.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: throw IOException("no file created")
         return app.contentResolver.openOutputStream(uri) ?: throw IOException("file not writable")
     }
+
+    private companion object { const val FOLDER = "Download/EVDash" }
 }

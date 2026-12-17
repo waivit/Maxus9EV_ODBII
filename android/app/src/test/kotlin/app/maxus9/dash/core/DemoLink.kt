@@ -79,7 +79,7 @@ open class DemoLink : Link {
         "F194" -> "MIFAMCU520".map { "%02X".format(it.code) }.joinToString("")
         "B045" -> "3FFF"
         "E101" -> "010B08"
-        in Module.DIDS -> Module.DIDS.indexOf(did).let { "%04X%04X8B8AA0".format(5446 + it % 3, 5442 - it % 4) }
+        in MAXUS9.modules!!.dids -> MAXUS9.modules!!.dids.indexOf(did).let { "%04X%04X8B8AA0".format(5446 + it % 3, 5442 - it % 4) }
         else -> null
     }
 

@@ -19,8 +19,8 @@ android {
         applicationId = "app.maxus9.dash"
         minSdk = 26
         targetSdk = 34
-        versionCode = 15
-        versionName = "0.8.2"
+        versionCode = 16
+        versionName = "0.9.0"
     }
     signingConfigs {
         if (signing.containsKey("storeFile")) create("release") {
@@ -54,16 +54,8 @@ dependencies {
 // Opt in so the regular JVM suite and the APK require no extra dependencies.
 if (project.hasProperty("dashReview")) {
     android.sourceSets["test"].java.srcDir("src/review/kotlin")
-    if (project.hasProperty("dashCompare")) {
-        android.sourceSets["test"].java.srcDirs("src/perf/kotlin", "build/reference")
-    }
     android.testOptions.unitTests.isIncludeAndroidResources = true
     tasks.withType<Test>().configureEach {
         systemProperty("review.dir", layout.buildDirectory.dir("review/" + project.property("dashReview")).get().asFile)
-        if (project.hasProperty("dashCompare")) {
-            maxHeapSize = "640m"
-            jvmArgs("-XX:ActiveProcessorCount=2", "-XX:+UseSerialGC")
-            systemProperty("dash.rounds", project.property("dashCompare").toString())
-        }
     }
 }

@@ -1,0 +1,64 @@
+{
+  "format": 1,
+  "id": "maxus9",
+  "name": "MAXUS 9",
+  "also": "MIFA 9",
+  "identify": { "ecu": "7E3", "did": "F194", "contains": "MIFA" },
+  "ecus": [
+    { "id": "7E5", "name": "Battery (BMS)", "about": "Battery management" },
+    { "id": "7E3", "name": "Motor (IMCU)", "about": "Motor controller" },
+    { "id": "7E4", "name": "Charger and DC-DC (CCU)", "about": "Charger & DC/DC" }
+  ],
+  "values": {
+    "CURRENT": { "ecu": "7E5", "did": "B043", "bytes": 2, "scale": 0.025, "offset": -1000, "min": -1000, "max": 1000, "confirmed": true, "source": "notes 01, 04" },
+    "PACK_V": { "ecu": "7E5", "did": "B042", "bytes": 2, "scale": 0.25, "offset": 0, "min": 100, "max": 600, "confirmed": true, "source": "note 01" },
+    "SOC": { "ecu": "7E5", "did": "B046", "bytes": 2, "scale": 0.1, "offset": 0, "min": 0, "max": 100, "confirmed": true, "source": "note 08" },
+    "SOH": { "ecu": "7E5", "did": "B061", "bytes": 2, "scale": 0.01, "offset": 0, "min": 0, "max": 110, "confirmed": false, "source": "H2, note 07" },
+    "CELL_MAX": { "ecu": "7E5", "did": "B058", "bytes": 2, "scale": 0.001, "offset": 0, "min": 1, "max": 5, "cellNumber": true, "confirmed": true, "source": "note 01" },
+    "CELL_MIN": { "ecu": "7E5", "did": "B059", "bytes": 2, "scale": 0.001, "offset": 0, "min": 1, "max": 5, "cellNumber": true, "confirmed": true, "source": "note 01" },
+    "TEMP_HI": { "ecu": "7E5", "did": "B056", "bytes": 1, "scale": 0.5, "offset": -40, "min": -39.5, "max": 87, "confirmed": true, "source": "note 01" },
+    "TEMP_LO": { "ecu": "7E5", "did": "B057", "bytes": 1, "scale": 0.5, "offset": -40, "min": -39.5, "max": 87, "confirmed": true, "source": "note 01" },
+    "MOTOR_RPM": { "ecu": "7E3", "did": "B402", "bytes": 2, "scale": 1, "offset": -32767, "min": -25000, "max": 25000, "confirmed": true, "source": "note 01" },
+    "AUX_12V": { "ecu": "7E3", "did": "0112", "bytes": 1, "scale": 1, "offset": 0, "min": 1, "max": 20, "confirmed": true, "source": "note 01" },
+    "TORQUE": { "ecu": "7E3", "did": "B401", "bytes": 2, "scale": 1, "offset": -32767, "min": -5000, "max": 5000, "confirmed": false, "source": "unit unknown" },
+    "MOTOR_TEMP": { "ecu": "7E3", "did": "B405", "bytes": 1, "scale": 1, "offset": -40, "min": -39, "max": 200, "confirmed": true, "source": "note 01" },
+    "REGEN": { "ecu": "7E3", "did": "B480", "bytes": 1, "scale": 1, "offset": 0, "min": 0, "max": 2, "labels": ["Low", "Medium", "High"], "confirmed": true, "source": "H3, note 13" },
+    "ODOMETER": { "ecu": "7E3", "did": "E101", "bytes": 3, "scale": 1, "offset": 0, "min": 0, "max": 2000000, "confirmed": true, "source": "note 01" },
+    "DCDC_V": { "ecu": "7E4", "did": "B021", "bytes": 2, "scale": 0.125, "offset": 0, "min": 0, "max": 31.875, "confirmed": false, "source": "H13, note 18" },
+    "DCDC_A": { "ecu": "7E4", "did": "B022", "bytes": 2, "scale": 1, "offset": 0, "min": 0, "max": 255, "confirmed": false, "source": "H13, note 18" },
+    "DCDC_W": { "ecu": "7E4", "did": "B023", "bytes": 2, "scale": 1, "offset": 0, "min": 0, "max": 4095, "confirmed": false, "source": "H13, note 18" },
+    "DCDC_LOAD": { "ecu": "7E4", "did": "B025", "bytes": 2, "scale": 0.25, "offset": 0, "min": 0, "max": 127.75, "confirmed": false, "source": "H13, note 18" },
+    "DCDC_TEMP": { "ecu": "7E4", "did": "B026", "bytes": 2, "scale": 1, "offset": -40, "min": -40, "max": 213, "confirmed": false, "source": "H13, note 18" },
+    "DCDC_FLAGS": { "ecu": "7E4", "did": "B019", "bytes": 4, "scale": 1, "offset": 0, "min": 0, "max": 4294967295, "confirmed": false, "source": "H13, note 18" },
+    "IMCU_12V": { "ecu": "7E3", "did": "B024", "bytes": 1, "scale": 0.1, "offset": 0, "min": 5, "max": 20, "confirmed": false, "source": "H15, note 18" },
+    "INSULATION": { "ecu": "7E5", "did": "B045", "bytes": 2, "scale": 0.5, "offset": 0, "min": 0, "max": 8191.5, "confirmed": false, "source": "H14, note 18" }
+  },
+  "modules": {
+    "ecu": "7E5",
+    "dids": ["B001", "B009", "B011", "B019", "B021", "B029", "B0A3", "B0AB", "B0B3", "B0BB", "B0C3", "B0CB"],
+    "volts": { "scale": 0.0005, "offset": 1, "min": 1.5, "max": 5 },
+    "temps": { "scale": 0.5, "offset": -40, "min": -39.5, "max": 87 },
+    "confirmed": false,
+    "source": "H7, notes 11 and 18"
+  },
+  "dashSoc": { "scale": 1.033, "offset": 2.0, "from": 45, "to": 76, "source": "note 08" },
+  "codes": {
+    "source": "Meanings come from SAIC's MG4 manual, not from a MAXUS 9 manual · have a workshop confirm them",
+    "meanings": {
+      "7E4 P1D65-01": "DC-DC output below 3 V, or a B+/B− connection fault",
+      "7E4 P1FC1-03": "AC charging stopped: abnormal control signal from the charger",
+      "7E4 U1563-16": "12 V supply below 9 V",
+      "7E5 P1E48-00": "12 V supply below 9 V for more than 2 seconds",
+      "7E5 U1563-16": "12 V supply below 9 V",
+      "7E3 U1563-16": "12 V supply below 9 V",
+      "7E3 P3191-00": "The power-supply chip in the unit failed its self-test",
+      "7E3 P3194-16": "The unit reset itself",
+      "7E3 P316D-00": "Motor power limited",
+      "7E3 P1DC0-00": "Rotor angle not plausible",
+      "7E3 P1C73-00": "Drive blocked: high torque while hardly turning",
+      "7E3 P1623-96": "Traction motor fault",
+      "7E3 U1269-87": "Lost communication with the driver-assistance unit",
+      "7E3 U1782-87": "Missing data from the driver-assistance unit"
+    }
+  }
+}

@@ -1,4 +1,4 @@
-# MAXUS 9 Dash: Android app on the car screen
+# EV Dash: Android app on the car screen
 
 Runs on the Carlinkit Android box and talks to the ELM327 directly over
 Bluetooth SPP. No ESP32 and no phone are needed. Source: [`../android/`](../android/).
@@ -18,6 +18,7 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | – | 12 V test board, code meanings, stored records (0.6.0) | desk: unit tests pass, APK builds. Car pending (H12–H15) |
 | – | Consumption per 5 minutes (0.7.0) | driven 2026-12-17: close to the car's own figure, judged by eye |
 | – | New look (0.8.0), fewer requests and steady module bars (0.8.2) | 0.8.0: Overview seen on the box 2026-12-17. 0.8.2: desk only |
+| – | Car profiles, renamed EV Dash (0.9.0) | desk: same commands and screens as 0.8.2 in a replay. Not in the car yet |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
 
 Versions 0.1.0 and 0.2.0 send **read requests only**. From 0.3.0 the app can also
@@ -49,7 +50,20 @@ test is 12 V, Diag is Scan and Connection is Link.
 | Energy | kWh/100 km per 5 minutes, see below |
 | 12 V | see below |
 | Scan | trouble codes, see below |
-| Link | choice of the ELM327, updates, latest commands |
+| Link | choice of the ELM327 and the car, updates, latest commands |
+
+**The car (from 0.9.0).** What the app knows about a car is in one file, see
+[`car-profiles.md`](car-profiles.md). The car is chosen in **Link**, and the MAXUS 9 is the
+first choice. Pages and tiles without values for that car are left out. After
+connecting, the app asks the car for its model once:
+- **Same model:** it reads as usual.
+- **Another model:** it reads and shows nothing, because the same address can mean
+  something else there. Scan asks only the standard OBD questions.
+- **No name, but other answers:** it asks three times, then shows the values with a
+  warning.
+
+Choosing another car connects again and clears the values, the scan and the trip. The
+learned distance is kept per car.
 
 On Overview the power bar goes right for power out and left, in green, for regen or
 charging (from 0.6.2). Its scale is fixed at −60 to 180 kW. Beyond that the bar is
@@ -110,7 +124,7 @@ except the OBD one is **unconfirmed on this car** (H13–H15).
 - Red below 9 V or above 16 V, amber below 12 V (limits from the MG4 manuals).
 - The OBD voltage is read several times per round and also while the car is
   silent. A dip shorter than about a second can still be missed.
-- **Record CSV** writes one row per round to `Download/MAXUS9/` on the box. Leaving
+- **Record CSV** writes one row per round to `Download/EVDash/` on the box (`Download/MAXUS9/` before 0.9.0). Leaving
   the board or the app stops it. The file holds no VIN.
 
 **Stop / Read** stops or starts reading (the button was called Start before 0.6.3). Stopping closes the Bluetooth link,
@@ -177,7 +191,8 @@ whose cause remains will come back. Photograph the codes first.
 ### The exception to the allowlist
 `Elm327.clear()` is the only way to send `14`. It takes a `ClearPermit`, not text:
 
-0. The car must identify itself as a MAXUS 9 (from 0.6.0). The motor controller's
+0. The chosen car must be the MAXUS 9 (from 0.9.0, fixed in the code, no profile can
+   change it) and the car must identify itself as one (from 0.6.0). The motor controller's
    software name, DID `F194`, has to contain `MIFA`. The app is public, and the
    same request on another model would be untested.
 1. A permit needs a complete scan of that ECU, at most 5 minutes old, on the

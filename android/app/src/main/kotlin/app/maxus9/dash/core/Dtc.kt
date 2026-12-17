@@ -79,14 +79,17 @@ class DtcScan(val replies: List<DtcReply>, internal val elm: Elm327, internal va
     companion object { const val FUNCTIONAL = "7DF" }
 }
 
-/** Reads trouble codes, only when asked. Every request is on the read-only list. */
-class DtcReader(private val elm: Elm327) {
+/**
+ * Reads trouble codes, only when asked. Every request is on the read-only list.
+ * [ecus] are the systems of the chosen car. None = only the standard OBD requests.
+ */
+class DtcReader(private val elm: Elm327, private val ecus: List<Ecu>) {
     fun scan(progress: (String) -> Unit = {}): DtcScan {
         val out = mutableListOf<DtcReply>()
         elm.patiently {
-            for ((name, ecu) in ECUS) {
-                progress(name)
-                val r = uds(name, ecu)
+            for (e in ecus) {
+                progress(e.name)
+                val r = uds(e.name, e.id)
                 out += r
                 // The ECU may still be sending what the adapter dropped, and that
                 // would spoil the next reply. Seen at the car on 2026-12-16.
@@ -158,7 +161,6 @@ class DtcReader(private val elm: Elm327) {
     companion object {
         private const val TIMEOUT = 8_000L
         private const val DRAIN = 3_000L
-        val ECUS = listOf("Battery (BMS)" to "7E5", "Motor (IMCU)" to "7E3", "Charger and DC-DC (CCU)" to "7E4")
         val OBD = listOf("OBD stored codes" to 0x03, "OBD pending codes" to 0x07, "OBD permanent codes" to 0x0A)
     }
 }

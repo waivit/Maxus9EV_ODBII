@@ -8,6 +8,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import app.maxus9.dash.core.Board
+import app.maxus9.dash.core.CarCheck
+import app.maxus9.dash.core.CarProfile
 import app.maxus9.dash.core.ClearPermit
 import app.maxus9.dash.core.ClearReport
 import app.maxus9.dash.core.Dtc
@@ -18,13 +20,15 @@ import app.maxus9.dash.core.Elm327
 import app.maxus9.dash.core.Extremes
 import app.maxus9.dash.core.FreezeReader
 import app.maxus9.dash.core.FreezeReply
+import app.maxus9.dash.core.Identity
 import app.maxus9.dash.core.Link
 import app.maxus9.dash.core.LiveReader
 import app.maxus9.dash.core.Snapshot
 import java.io.IOException
 import java.util.UUID
 
-enum class Phase { CONNECTING, WAITING, CAR_SILENT, LIVE }
+/** [OTHER_CAR]: not the chosen model, so nothing is read. [UNSURE]: reading, but the car did not name its model. */
+enum class Phase { CONNECTING, WAITING, CAR_SILENT, OTHER_CAR, UNSURE, LIVE }
 
 /**
  * Owns the adapter link while the screen is visible. One worker thread per
@@ -41,7 +45,7 @@ class ObdSession(
     private val log: (String) -> Unit,
 ) {
     /** One request from a button. [work] runs on the worker, what it returns on the main thread. */
-    private class Job(val work: (Elm327, (String) -> Unit) -> (() -> Unit), val lost: () -> Unit)
+    private class Job(val work: (Elm327, CarProfile, (String) -> Unit) -> (() -> Unit), val lost: () -> Unit)
 
     /** Every 12 V reading of the test board goes through here, even between snapshots. */
     val extremes = Extremes()
@@ -49,39 +53,43 @@ class ObdSession(
     private var run: Run? = null
     /** What to read. The worker notices a change within 50 ms. */
     @Volatile var board = Board.MAIN
+    /** Whether the car on this connection is the chosen model. */
+    @Volatile var identity = Identity.ASKING; private set
     private var lastThread: Thread? = null      // kept after stop(), so a restart waits for it
 
-    fun start(device: BluetoothDevice) {
+    fun start(device: BluetoothDevice, car: CarProfile) {
         stop()
-        run = Run(device, lastThread).also { lastThread = it.thread; it.thread.start() }
+        run = Run(device, car, lastThread).also { lastThread = it.thread; it.thread.start() }
     }
 
     fun stop() {
         run?.cancel()
         run = null
+        identity = Identity.ASKING
     }
 
     /** Queues one code scan; live reading pauses meanwhile. False if not connected. */
-    fun scan(): Boolean = submit(Job({ elm, step ->
-        val r = DtcReader(elm).scan(step)
+    fun scan(): Boolean = submit(Job({ elm, car, step ->
+        // Another model would not understand the questions for this one.
+        val r = DtcReader(elm, if (identity == Identity.OTHER) emptyList() else car.ecus).scan(step)
         ({ onScanDone(r) })
     }, { onScanDone(null) }))
 
     /** Queues one clear. A lost link drops it: it is never sent on a new one. */
-    fun clear(permits: List<ClearPermit>): Boolean = submit(Job({ elm, step ->
-        val r = DtcClearer(elm).run(permits, step)
+    fun clear(permits: List<ClearPermit>): Boolean = submit(Job({ elm, car, step ->
+        val r = DtcClearer(elm, car).run(permits, step)
         ({ onClearDone(r) })
     }, { onClearDone(null) }))
 
     /** Reads what one ECU stored with one code. */
-    fun freeze(ecu: String, dtc: Dtc): Boolean = submit(Job({ elm, _ ->
+    fun freeze(ecu: String, dtc: Dtc): Boolean = submit(Job({ elm, _, _ ->
         val r = FreezeReader(elm).read(ecu, dtc)
         ({ onFreezeDone(r) })
     }, { onFreezeDone(null) }))
 
     private fun submit(job: Job): Boolean = run?.submit(job) ?: false
 
-    private inner class Run(private val device: BluetoothDevice, private val previous: Thread?) {
+    private inner class Run(private val device: BluetoothDevice, private val car: CarProfile, private val previous: Thread?) {
         @Volatile private var cancelled = false
         @Volatile private var socket: BluetoothSocket? = null
         @Volatile private var ready = false        // adapter initialised on this link
@@ -161,25 +169,34 @@ class ObdSession(
         private fun read(link: Link, onLive: () -> Unit) {
             val elm = Elm327(link, log, SystemClock::elapsedRealtime)
             elm.init()
-            val live = LiveReader(elm, SystemClock::elapsedRealtime, extremes::add)
+            val live = LiveReader(elm, car, SystemClock::elapsedRealtime, extremes::add)
+            val check = CarCheck(elm, car)
             ready = true
             while (!cancelled) {
                 job?.let { j ->
-                    val done = j.work(elm) { step -> post { onScanStep(step) } }
+                    val done = j.work(elm, car) { step -> post { onScanStep(step) } }
                     job = null
                     post(done)
                 }
                 val shown = board
                 val begun = SystemClock.elapsedRealtime()
-                val ok = live.cycle(shown)
+                val who = check.ask()
+                if (who == Identity.OTHER) onLive()
+                val ok = if (who == Identity.OTHER) 0 else live.cycle(shown)
                 val snap = live.snapshot()
-                if (ok > 0) onLive()
-                phase(if (ok > 0) Phase.LIVE else Phase.CAR_SILENT)
+                if (ok > 0) { onLive(); check.answered() }
+                if (!cancelled) identity = check.result
+                phase(when {
+                    who == Identity.OTHER -> Phase.OTHER_CAR
+                    ok == 0 -> Phase.CAR_SILENT
+                    check.result == Identity.UNKNOWN -> Phase.UNSURE
+                    else -> Phase.LIVE
+                })
                 post { onSnapshot(snap) }
                 // Ask a sleeping car rarely: it may be off with the box still on.
                 // The test board keeps watching: the adapter's own voltage still works.
                 val ended = SystemClock.elapsedRealtime()
-                val until = if (ok == 0 && shown != Board.TEST) ended + 5000
+                val until = if (ok == 0 && (shown != Board.TEST || who == Identity.OTHER)) ended + 5000
                     else maxOf(begun + LiveReader.roundMs(shown), ended + 50)
                 while (job == null && board == shown) {
                     val left = until - SystemClock.elapsedRealtime()

@@ -90,7 +90,7 @@ class CoreTest {
     @Test fun liveValues() {
         val r = Rig(DemoLink())
         r.elm.init()
-        repeat(LiveReader.SLOW.getValue(Board.MAIN).size) { assertTrue(r.live.cycle() > 0) }
+        assertTrue(r.live.cycle() > 0)               // the first round reads everything
         val s = r.live.snapshot()
         assertEquals(402.0, s[Pid.PACK_V]!!, 1e-6)
         assertEquals(50.8, s[Pid.SOC]!!, 1e-6)
@@ -135,7 +135,8 @@ class CoreTest {
         assertNull(Module.decode(intArrayOf(0x14, 0x50, 0x14, 0x5E, 0x93)))
         assertNull(Module.decode(IntArray(7) { 0xFF })); assertNull(Module.decode(IntArray(7)))
         val r = Rig(DemoLink()); r.elm.init(); repeat(4) { r.live.cycle(Board.BATTERY) }
-        val s = r.live.snapshot(); r.now += 31_000
+        assertEquals(7.0, m.spreadMv, 1e-9)
+        val s = r.live.snapshot(); r.now += Snapshot.MODULE_AGE + 1
         assertNull("old values must disappear", s.module(0))
     }
 
@@ -528,11 +529,11 @@ class CoreTest {
         assertTrue(trip.total.millis in 9_000L..15_000L); assertTrue(trip.total.turns > 0)
     }
 
-    @Test fun cellsAreReadAgainWithinSeconds() {
+    @Test fun cellsAreReadEverySixSecondsAndModulesEveryThirty() {
         val r = Rig(DemoLink()); r.elm.init()
         repeat(40) { r.live.cycle(Board.BATTERY); r.now += 1000 }
-        val reads = r.link.sent.count { it == "22 B0 01" }
-        assertTrue("$reads", reads in 7..10)
+        assertEquals(7, r.link.sent.count { it == "22 B0 58" })
+        for (did in Module.DIDS) assertEquals(did, 2, r.link.sent.count { it == "22 ${did.take(2)} ${did.drop(2)}" })
     }
 
     /** Raw value and dash side by side at the car: 2026-07-17, 2026-08-14, 2026-12-16. */

@@ -74,18 +74,15 @@ internal class DashIcons(private val context: Context) {
     }
 }
 
-/** All modules use the same visible voltage domain. A missing reading has no marker. */
-internal class CellRange(context: Context) : View(context) {
+/** Difference between the cells of one module, on a fixed scale. No reading leaves it empty. */
+internal class SpreadBar(context: Context) : View(context) {
     private val pen = Paint(Paint.ANTI_ALIAS_FLAG)
-    private var start = -1f
-    private var end = -1f
+    private var part = -1f
 
-    fun show(lo: Double?, hi: Double?, min: Double, span: Double) {
-        val a = lo?.let { ((it - min) / span).toFloat() } ?: -1f
-        val b = hi?.let { ((it - min) / span).toFloat() } ?: -1f
-        if (a == start && b == end) return
-        start = a
-        end = b
+    fun show(mv: Double?) {
+        val next = mv?.let { (it / FULL_MV).coerceIn(0.0, 1.0).toFloat() } ?: -1f
+        if (next == part) return
+        part = next
         invalidate()
     }
 
@@ -93,11 +90,14 @@ internal class CellRange(context: Context) : View(context) {
         val h = height.toFloat()
         pen.color = Palette.LINE
         canvas.drawRoundRect(0f, 0f, width.toFloat(), h, h/2, h/2, pen)
-        if (start < 0f) return
+        if (part < 0f) return
         pen.color = Palette.BLUE
-        canvas.drawRoundRect(start * (width-h), 0f, end * (width-h) + h, h, h/2, h/2, pen)
+        canvas.drawRoundRect(0f, 0f, part * (width-h) + h, h, h/2, h/2, pen)
     }
+
+    companion object { const val FULL_MV = 50 }
 }
+
 /**
  * Fixed layout slot. Text changes only invalidate the slot, without re-running
  * TextView autosizing or requesting layout of the dashboard at sample rate.

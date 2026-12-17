@@ -723,7 +723,7 @@ class MainActivity : Activity() {
             if (drive) 36 else 26), 1f)
     }
 
-    private class ModuleCell(val volts: TextView, val temps: TextView, val range: CellRange) {
+    private class ModuleCell(val volts: TextView, val spread: TextView, val temps: TextView, val bar: SpreadBar) {
         var last: Module? = null
         var initialized = false
     }
@@ -733,7 +733,7 @@ class MainActivity : Activity() {
         top.cell(tile(T_SPREAD, 46, "Spread"))
         top.cell(tile(T_CELL_MIN, 46, "Low"))
         section(top, if (wide()) 1.4f else 1f)
-        line("Module readings unconfirmed on MAXUS 9", AMBER, 14f)
+        line("Bar: cell difference inside each module, 0–${SpreadBar.FULL_MV} mV · unconfirmed", AMBER, if (phone()) 12f else 14f)
         for (row in Module.DIDS.indices.chunked(if (wide()) 4 else if (tight()) 3 else 2)) {
             val line = LinearLayout(context)
             for (i in row) {
@@ -746,14 +746,18 @@ class MainActivity : Activity() {
                 val volts = fitted(17).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
                 header.cell(volts)
                 box.section(header, 1f)
-                val range = CellRange(context)
-                box.addView(range, LinearLayout.LayoutParams(-1, dp(5)))
+                val bar = SpreadBar(context)
+                box.addView(bar, LinearLayout.LayoutParams(-1, dp(5)))
+                val footer = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+                val spread = fitted(15).apply { setTextColor(BLUE) }
+                footer.cell(spread, 1f)
                 val temps = fitted(15).apply {
                     gravity = Gravity.END or Gravity.CENTER_VERTICAL
                     setTextColor(MUTED)
                 }
-                box.section(temps, 1f)
-                moduleViews += ModuleCell(volts, temps, range)
+                footer.cell(temps, 2f)
+                box.section(footer, 1f)
+                moduleViews += ModuleCell(volts, spread, temps, bar)
                 line.addView(box, LinearLayout.LayoutParams(0, -1, 1f).margin())
             }
             section(line, 1f)
@@ -761,7 +765,6 @@ class MainActivity : Activity() {
     }
 
     private fun showModules(snapshot: Snapshot?) {
-        var changed = false
         for ((i, view) in moduleViews.withIndex()) {
             // Query freshness even if the reader hasn't posted a new snapshot.
             val m = snapshot?.module(i)
@@ -770,18 +773,10 @@ class MainActivity : Activity() {
                 old.v1 == m.v1 && old.v2 == m.v2 && old.t1 == m.t1 && old.t2 == m.t2))) continue
             view.last = m
             view.initialized = true
-            changed = true
             view.volts.update(m?.let { "%.3f / %.3f V".fmt(it.v1, it.v2) } ?: "--")
             view.temps.update(m?.let { "%.1f / %.1f °C".fmt(it.t1, it.t2) } ?: "--")
-        }
-        if (!changed) return
-        val min = moduleViews.minOf { it.last?.let { m -> minOf(m.v1, m.v2) } ?: Double.MAX_VALUE }
-        val max = moduleViews.maxOf { it.last?.let { m -> maxOf(m.v1, m.v2) } ?: 0.0 }
-        // CellRange itself invalidates only if the normalized endpoints moved.
-        for (view in moduleViews) {
-            val m = view.last
-            view.range.show(m?.let { minOf(it.v1, it.v2) }, m?.let { maxOf(it.v1, it.v2) },
-                min, maxOf(0.001, max - min))
+            view.spread.update(m?.let { "%.0f mV".fmt(it.spreadMv) } ?: "--")
+            view.bar.show(m?.spreadMv)
         }
     }
 

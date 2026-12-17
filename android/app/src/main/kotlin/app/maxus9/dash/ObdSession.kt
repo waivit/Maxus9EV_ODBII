@@ -170,6 +170,7 @@ class ObdSession(
                     post(done)
                 }
                 val shown = board
+                val begun = SystemClock.elapsedRealtime()
                 val ok = live.cycle(shown)
                 val snap = live.snapshot()
                 if (ok > 0) onLive()
@@ -177,8 +178,9 @@ class ObdSession(
                 post { onSnapshot(snap) }
                 // Ask a sleeping car rarely: it may be off with the box still on.
                 // The test board keeps watching: the adapter's own voltage still works.
-                val pause = if (ok == 0 && shown != Board.TEST) 5000 else if (shown == Board.IDLE) 2000 else 50
-                val until = SystemClock.elapsedRealtime() + pause + if (ok > 0) live.quietMs else 0L
+                val ended = SystemClock.elapsedRealtime()
+                val until = if (ok == 0 && shown != Board.TEST) ended + 5000
+                    else maxOf(begun + LiveReader.roundMs(shown), ended + 50)
                 while (job == null && board == shown) {
                     val left = until - SystemClock.elapsedRealtime()
                     if (left <= 0) break

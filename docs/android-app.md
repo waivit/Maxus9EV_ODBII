@@ -16,7 +16,8 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | – | Compact Diag, large power and SOC on Main (0.6.2) | desk: unit tests pass, APK builds. Never seen on the box yet |
 | – | App update from inside the app (0.4.0) | desk: rules unit tested, APK builds. Installing never tried on a device |
 | – | 12 V test board, code meanings, stored records (0.6.0) | desk: unit tests pass, APK builds. Car pending (H12–H15) |
-| – | Consumption per 5 minutes (0.7.0) | desk: unit tests pass, APK builds. Needs a drive and a comparison with the dash |
+| – | Consumption per 5 minutes (0.7.0) | driven 2026-12-17: close to the car's own figure, judged by eye |
+| – | New look (0.8.0), fewer requests and steady module bars (0.8.2) | 0.8.0: Overview seen on the box 2026-12-17. 0.8.2: desk only |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
 
 Versions 0.1.0 and 0.2.0 send **read requests only**. From 0.3.0 the app can also
@@ -29,24 +30,28 @@ cut it into pieces. See the exception below.
 1. Turn the ESP32 off. The ELM327 accepts one client at a time.
 2. Pair the ELM327 in the box's Bluetooth settings (PIN 1234).
 3. Open the app and allow Bluetooth. It picks the paired device whose name
-   looks like an OBD adapter. Otherwise choose it under **Connection**.
+   looks like an OBD adapter. Otherwise choose it under **Link**.
 4. Set the car to READY.
 
 Close other OBD apps first (Settings → Apps → **Force stop**). Car Scanner was
 used before the app on 2026-12-16, when the link kept dropping. It is a suspect,
 not a proven cause.
 
-**Boards.** Swipe left or right, or tap the names at the bottom:
+**Pages.** Tap a name at the bottom. Swiping left or right changes between the first
+five. The names changed in 0.8.0: Main is now Overview, Consumption is Energy, 12 V
+test is 12 V, Diag is Scan and Connection is Link.
 
-| Board | Shows |
+| Page | Shows |
 | --- | --- |
-| Main | power and SOC large, each with a bar; motor speed, current, pack voltage, battery temperature, cell spread, SOH, 12 V |
-| Battery | highest and lowest cell with their cell numbers, spread, and the 12 modules |
+| Overview | power and SOC large, each with a bar; motor speed, current, pack voltage, battery temperature, cell spread, SOH, 12 V |
+| Battery | highest and lowest cell with their cell numbers, spread, and the 12 modules, see below |
 | Drive | power, motor speed, torque, motor temperature, regen level, odometer |
-| Consumption | kWh/100 km per 5 minutes, see below |
-| 12 V test | see below |
+| Energy | kWh/100 km per 5 minutes, see below |
+| 12 V | see below |
+| Scan | trouble codes, see below |
+| Link | choice of the ELM327, updates, latest commands |
 
-On Main the power bar goes right for power out and left, in green, for regen or
+On Overview the power bar goes right for power out and left, in green, for regen or
 charging (from 0.6.2). Its scale is fixed at −60 to 180 kW. Beyond that the bar is
 full, but the number stays right.
 
@@ -55,7 +60,7 @@ SOC, `1.033 × raw + 2.0`, rounded, fitted to four readings on one car (note 08)
 raw value is in the title of the tile. A `~` marks raw values below 45 or above 76,
 which were never compared with a dash.
 
-**Consumption (from 0.7.0)** shows up to 8 bars of 5 minutes and the totals since the
+**Energy (from 0.7.0)** shows up to 8 bars of 5 minutes and the totals since the
 app was opened. Closing the app or **Reset trip** starts a new trip. Nothing about a
 trip is stored.
 - Energy is pack voltage × current over time. It includes heating and A/C, and regen
@@ -69,14 +74,34 @@ trip is stored.
 - Readings more than 5 s apart are left out. So nothing is counted during a code scan
   or while another app is on the screen.
 
-Besides the board on the screen, the app reads only what the trip needs: voltage,
-current and motor speed every round (about every 2 s on the 12 V board) and the
-odometer every 3 s. Cells and modules are read again after about 5 s. The module values use the MG
-formulas, are **not confirmed on this car** (H7) and the screen says so. The car
-gives two voltages per module, not one per cell. Torque follows driving, but its
-unit is unknown, so the raw number is shown.
+**Battery modules.** Each module sends its lowest and highest cell voltage in one
+reply (note 18). The bar shows the difference between the two on a fixed scale of 0 to
+50 mV (from 0.8.2). Before, it showed where the voltages of a module lay among all
+modules. The modules are read one after another while the load moves the voltage of
+the whole pack, so those bars moved without saying anything about a module. The
+difference can still grow under load. The values use the MG formulas, are **not
+confirmed on this car** (H7), and the screen says so.
 
-**12 V test (from 0.6.0)** is for testing the findings in notes 17 and 18. Every value
+**How often the car is asked (from 0.8.2).** Every page reads what the trip needs:
+current, voltage and motor speed. The rest is read only as often as it changes, and
+the app waits between rounds. A page that opens reads its missing or old values at
+once. A value that was missed is asked again after about 3 s.
+
+| Page | Trip values | Others |
+| --- | --- | --- |
+| Overview | 2 s | cells 16 s; SOC, SOH, 12 V and battery temperature 20 s |
+| Battery | 2 s | highest and lowest cell 6 s, modules 30 s |
+| Drive | 1 s | torque 1 s, regen level 2 s, motor temperature 10 s |
+| Energy, Scan, Link | 2 s | |
+| 12 V | 2 s | 12 V values without a pause, to catch short dips |
+
+The odometer is read every 3 s on Drive and 12 V and every 4 s elsewhere. That makes
+about 2 requests per second on Overview and 5 on Drive. Before 0.8.2 the app asked
+without a pause, as fast as the ELM327 answered.
+
+Torque follows driving, but its unit is unknown, so the raw number is shown.
+
+**12 V (from 0.6.0)** is for testing the findings in notes 17 and 18. Every value
 except the OBD one is **unconfirmed on this car** (H13–H15).
 - DC/DC output voltage, current, power, load, temperature and fault flags from the
   CCU. If volts × amps does not match the watts, the tile says so.
@@ -91,10 +116,9 @@ except the OBD one is **unconfirmed on this car** (H13–H15).
 **Stop / Read** stops or starts reading (the button was called Start before 0.6.3). Stopping closes the Bluetooth link,
 so another app can use the ELM327, and lets the screen sleep. The choice is kept
 the next time the app opens. Codes cannot be scanned or cleared while stopped.
-On the Diag and connection pages the app reads only the trip values, every 2 seconds.
 
 The app reads only while it is on the screen. Leaving it closes the Bluetooth
-link. A value that is too old turns into `--`. **Connection**
+link. A value that is too old turns into `--`. **Link**
 also lists the latest commands and replies. The demo mode was removed in 0.6.1: every
 value on the screen comes from the car.
 
@@ -102,7 +126,7 @@ Gear and vehicle speed are not shown: `B900`, `BA00` and `000D` return nothing
 on this car. Motor speed (`B402`) is shown instead.
 
 ## Diag: reading trouble codes
-**Diag → Scan codes** runs once per press and pauses live reading. It sends
+**Scan → Scan codes** runs once per press and pauses live reading. It sends
 `19 02 AF` to the BMS `7E5`, IMCU `7E3` and CCU `7E4`, then `03`, `07` and `0A`
 on `7DF`.
 - Mask `AF` asks only for codes with at least one failure bit.
@@ -184,7 +208,7 @@ Gear P, READY, ESP32 off. Stop at the first step that fails.
 
 ## Updates inside the app
 From 0.4.0 the app checks this repo's GitHub releases when it opens, at most once
-every 6 hours, or with **Connection → Check for updates**. Nothing is downloaded or
+every 6 hours, or with **Link → Check for updates**. Nothing is downloaded or
 installed until **Update to …** is pressed. Scanning and clearing are locked
 while an update runs, and an update cannot start during a scan or a clear.
 
@@ -198,7 +222,7 @@ while an update runs, and an update cannot start during a scan or a clear.
 - **Counting (from 0.6.0).** Once a day the app downloads the small file `checkin.txt`
   from the release `app-checkin`. GitHub counts downloads, so the daily increase is
   about the number of devices in use. No ID, version or car data is sent. The switch
-  is on the Connection page. It counts devices per day. It cannot tell how many
+  is on the Link page. It counts devices per day. It cannot tell how many
   different people use the app in a month. Never upload `checkin.txt` again: the
   count would start from zero.
 - `tools/app_stats.py` prints the numbers. The workflow `app-stats.yml` saves them

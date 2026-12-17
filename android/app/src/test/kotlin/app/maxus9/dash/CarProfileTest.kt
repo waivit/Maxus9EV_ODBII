@@ -56,7 +56,7 @@ class CarProfileTest {
     )
 
     @Test fun maxusIsUnchanged() {
-        assertEquals(Pid.values().toSet() - Pid.OBD_12V, old.map { it.pid }.toSet())
+        assertEquals(Pid.values().toSet() - Pid.OBD_12V - Pid.SPEED, old.map { it.pid }.toSet())
         for (o in old) {
             val s = MAXUS9[o.pid]!!
             assertEquals("${o.pid}", listOf(o.ecu, o.did, o.bytes), listOf(s.ecu, s.did, s.bytes))
@@ -97,7 +97,9 @@ class CarProfileTest {
         refused("ECU in the list") { getJSONArray("ecus").getJSONObject(0).put("id", "710") }
         for (did in listOf("111", "111A 1404", "111G", "14FFFFFF")) refused("DID $did") { value("SOC").put("did", did) }
         refused("a newer format") { put("format", 2) }
-        refused("an unknown value") { getJSONObject("values").put("SPEED", value("SOC")) }
+        refused("an unknown value") { getJSONObject("values").put("COLOUR", value("SOC")) }
+        refused("the serial number") { value("SOC").put("did", "F18C") }
+        refused("the VIN as an extra") { put("extras", org.json.JSONArray().put(JSONObject().put("ecu", "7E0").put("did", "F190"))) }
         refused("the voltage of the adapter") { getJSONObject("values").put("OBD_12V", value("SOC")) }
         refused("no current") { getJSONObject("values").remove("CURRENT") }
         refused("no way to recognise the car") { remove("identify") }

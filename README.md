@@ -19,8 +19,11 @@ been used in the car. BLE adapters are new and not tested with a real one yet. W
 Kotlin with no third-party libraries. Until 0.8.2 it was called MAXUS 9 Dash.
 
 - **One app, several cars:** everything about a car is in one data file, its
-  [profile](docs/car-profiles.md). The MAXUS 9 is the only one so far. The app asks the
-  car for its model and shows nothing if it is not the chosen one
+  [profile](docs/car-profiles.md). The MAXUS 9 is the first. A trial profile for the GAC
+  Aion V waits for its first test in a car. The app asks the car for its model and shows
+  nothing if it is not the chosen one
+- **Field kit:** collects raw answers in a car that is hard to reach, to work them out at
+  a desk ([how](docs/field-kit.md))
 
 - **Live values:** power, charge, cell voltages with cell numbers, 12 battery
   modules, motor, regen level, odometer
@@ -144,6 +147,11 @@ If this project helped you, you can [sponsor it on GitHub](https://github.com/sp
 It pays for adapters, boards and test time. A star or a report from your own car helps too.
 
 ## Credits
+The trial profile of the Aion V starts from
+[OBDb/GAC-Aion-V](https://github.com/OBDb/GAC-Aion-V) (CC BY-SA 4.0) and
+[fixszigma/aion-v-dashboard](https://github.com/fixszigma/aion-v-dashboard). Which value
+comes from where: [note 20](docs/findings/20-aion-v-sources.md).
+
 - [Open Vehicle Monitoring System](https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3):
   its MG module was the starting point for many identifiers
 - [OBDb](https://github.com/OBDb): its MG data sets (CC BY-SA 4.0) were used to cross-check

@@ -5,6 +5,8 @@ import java.io.File
 /** The profile that ships in the app, read from the project folder. */
 val MAXUS9 = CarProfile.parse(File("src/main/assets/cars/maxus9.json").readText())
 
+val AIONV = CarProfile.parse(File("src/main/assets/cars/aionv.json").readText())
+
 /**
  * An invented car for the tests, with other addresses and fewer values. It is not
  * any real model.

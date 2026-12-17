@@ -28,6 +28,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -36,32 +38,42 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import app.maxus9.dash.core.Answer
 import app.maxus9.dash.core.Board
+import app.maxus9.dash.core.CheckResult
 import app.maxus9.dash.core.CarProfile
 import app.maxus9.dash.core.ClearPermit
 import app.maxus9.dash.core.ClearReport
 import app.maxus9.dash.core.ClearResult
 import app.maxus9.dash.core.ClearStep
+import app.maxus9.dash.core.DriveLog
 import app.maxus9.dash.core.Dtc
 import app.maxus9.dash.core.DtcClearer
 import app.maxus9.dash.core.DtcReply
 import app.maxus9.dash.core.DtcRow
 import app.maxus9.dash.core.DtcScan
+import app.maxus9.dash.core.Elm327
 import app.maxus9.dash.core.Exist
+import app.maxus9.dash.core.Explorer
 import app.maxus9.dash.core.Extremes
 import app.maxus9.dash.core.Fate
 import app.maxus9.dash.core.FreezeReply
 import app.maxus9.dash.core.Group
 import app.maxus9.dash.core.Identity
+import app.maxus9.dash.core.KitLog
 import app.maxus9.dash.core.Module
+import app.maxus9.dash.core.Pause
 import app.maxus9.dash.core.Pid
+import app.maxus9.dash.core.QuickCheck
 import app.maxus9.dash.core.Snapshot
+import app.maxus9.dash.core.Standstill
 import app.maxus9.dash.core.Trip
 import app.maxus9.dash.core.TurnsPerKm
+import app.maxus9.dash.core.Verdict
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -69,10 +81,11 @@ import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 class MainActivity : Activity() {
-    private enum class Page { LIVE, DIAG, INFO }
+    private enum class Page { LIVE, DIAG, INFO, KIT }
     /** What the user asked to clear. [all] = every code in each listed ECU. */
     private class Target(val codes: List<Pair<DtcReply, Dtc>>, val all: Boolean) {
         val ecus get() = codes.map { it.first }.distinctBy { it.ecu }
@@ -164,7 +177,20 @@ class MainActivity : Activity() {
     private lateinit var checkIn: CheckIn
     private var recordLine: TextView? = null
     private var recordNote = ""
-    private val busy get() = scanning || clearing != null || freezing != null
+    private val busy get() = scanning || clearing != null || freezing != null || kitRun != null
+
+    // The field kit. [kitRun] is the name of a run on the worker, a drive is recorded beside the live values.
+    private lateinit var files: FieldFiles
+    private var kitRun: String? = null
+    private var kitFile: File? = null
+    private var kitStop = AtomicBoolean()
+    private var kitNote = ""                   // how it is going, or the result
+    private var kitAdvice = ""
+    private var kitColor = MUTED
+    private var kitText = ""                   // what the user typed, kept when the page is drawn again
+    private var kitParked = false
+    private var kitLine: TextView? = null
+    private val driving get() = session.drive != null
     private var snapshot: Snapshot? = null
     private var statusText = ""
     private var statusColor = MUTED
@@ -200,6 +226,7 @@ class MainActivity : Activity() {
         }
         updater = Updater(applicationContext, ::addLog, ::onUpdate)
         recorder = Recorder(applicationContext, ::addLog)
+        files = FieldFiles(applicationContext) { line -> runOnUiThread { addLog(line) } }
         checkIn = CheckIn(prefs) { line -> runOnUiThread { addLog(line) } }
         build()
         if (!hasPermission()) requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 1)
@@ -207,6 +234,7 @@ class MainActivity : Activity() {
 
     /** The distance is learned per car. The first car keeps the names used before there were several. */
     private fun newTrip() {
+        if (car.has(Pid.SPEED)) { scale = Trip.metres(); trip = Trip(scale, true); return }
         val of = if (car.id == FIRST_CAR) "" else "." + car.id
         scale = TurnsPerKm(prefs.getFloat("learnedKm$of", 0f).toDouble(), prefs.getFloat("learnedTurns$of", 0f).toDouble()) { km, turns ->
             prefs.edit().putFloat("learnedKm$of", km.toFloat()).putFloat("learnedTurns$of", turns.toFloat()).apply()
@@ -218,6 +246,9 @@ class MainActivity : Activity() {
     private fun chooseCar(c: CarProfile) {
         if (c === car || busy || updater.busy) return
         stopRecording()
+        endDrive()
+        kitNote = ""
+        kitAdvice = ""
         recordNote = ""
         prefs.edit().putString("car", c.id).putInt("board", 0).apply()
         car = c
@@ -270,6 +301,7 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (target != null) { target = null; build() }
+        else if (page == Page.KIT) { page = Page.INFO; build() }
         else if (page != Page.LIVE) { page = Page.LIVE; build() } else @Suppress("DEPRECATION") super.onBackPressed()
     }
 
@@ -420,6 +452,8 @@ class MainActivity : Activity() {
     private fun forgetLines() { picked = null; frozen = null; details = false; scrollY = 0; diagScroll = null }
 
     private fun abandonScan() {
+        endDrive()
+        if (kitRun != null) { onKitDone("The connection dropped · what was read so far is saved", AMBER); return }
         if (!busy && target == null) return
         target = null
         if (freezing != null) { onFreezeDone(null); return }
@@ -430,6 +464,7 @@ class MainActivity : Activity() {
     }
 
     private fun onScanStep(name: String) {
+        if (kitRun != null) { kitNote = name; kitLine?.text = name; return }
         scanNote = "Reading $name…"
         scanStep?.text = scanNote
     }
@@ -572,6 +607,186 @@ class MainActivity : Activity() {
         false
     }
 
+    // ---------------------------- field kit ----------------------------
+
+    private fun openKit(kind: String): KitLog {
+        val f = files.open("${car.id}-$kind-" + stamp("yyyyMMdd-HHmmss", Date()) + ".jsonl")
+        kitFile = f
+        return KitLog(write = files::write).also {
+            it.mark("start", "format" to 1, "kit" to kind, "app" to packageManager.getPackageInfo(packageName, 0).versionName,
+                "car" to car.id, "at" to stamp("yyyy-MM-dd'T'HH:mm:ssZ", Date()), "note" to kitText.trim())
+            session.kit = it
+        }
+    }
+
+    private fun closeKit() {
+        session.kit = null
+        files.close()
+        kitFile?.let { if (files.publish(it) != null) addLog("field kit: ${Recorder.FOLDER}/${it.name}") }
+        kitFile = null
+    }
+
+    /** Runs [work] on the worker. Live reading pauses meanwhile. */
+    private fun <T> runKit(kind: String, work: (Elm327, CarProfile, KitLog, (String) -> Unit) -> T, done: (T) -> Unit) {
+        if (busy || updater.busy || driving) return
+        if (!session.ready) { showVerdict(null); build(); return }
+        val out = openKit(kind)
+        kitStop = AtomicBoolean()
+        kitAdvice = ""
+        kitNote = "Starting…"
+        kitColor = AMBER
+        kitRun = kind
+        val ok = session.field({ elm, c, step -> work(elm, c, out, step) }) { r ->
+            if (kitRun == null) return@field
+            if (r == null) onKitDone("The connection dropped · what was read so far is saved", AMBER)
+            else { done(r); onKitDone(kitNote, kitColor) }
+        }
+        if (!ok) { kitRun = null; closeKit(); showVerdict(null) }
+        build()
+    }
+
+    private fun onKitDone(note: String, color: Int) {
+        kitRun = null
+        kitNote = note
+        kitColor = color
+        closeKit()
+        if (page == Page.KIT) build()
+    }
+
+    private fun quickCheck() = runKit("check", { elm, c, out, step -> QuickCheck(elm, c, out).run(step) }, ::showVerdict)
+
+    /** Null = it could not start, because no adapter is connected. */
+    private fun showVerdict(r: CheckResult?) {
+        val systems = r?.ecus.orEmpty().map { (e, n) -> if (n.isEmpty()) e else "$e $n" }.joinToString(" · ")
+        val v = r?.verdict ?: Verdict.NO_ADAPTER
+        kitColor = when (v) { Verdict.COMPLETE -> GREEN; Verdict.PARTLY -> AMBER; else -> RED }
+        kitNote = when (v) {
+            Verdict.NO_ADAPTER -> "1 of 5 · The adapter does not answer"
+            Verdict.SILENT -> "2 of 5 · The adapter answers, the car does not" +
+                if (r!!.protocol.isEmpty()) "" else " on the usual protocol. It answers on protocol ${r.protocol}"
+            Verdict.OTHER_CAR -> "3 of 5 · The car answers, but not as a ${car.name}"
+            Verdict.PARTLY -> "4 of 5 · ${car.name} found · ${r!!.good.size} values read, missing ${r.missing.joinToString(", ") { it.name }}"
+            Verdict.COMPLETE -> "5 of 5 · ${car.name} found · all ${r!!.good.size} values read"
+        } + (if (systems.isEmpty()) "" else "\nSystems: $systems") + if (r != null && r.extras > 0) "\nUncertain addresses that answer: ${r.extras}" else ""
+        kitAdvice = when (v) {
+            Verdict.NO_ADAPTER -> "Plug it in, choose it in Link, press Read. Try the other kind, Bluetooth or BLE"
+            Verdict.SILENT -> if (r!!.protocol.isEmpty()) "Set the car to READY and check again. If it stays silent, share the file"
+                else "Share the file. The app has to learn this protocol first, so Explore and the drive log cannot help yet"
+            Verdict.OTHER_CAR -> "Share the file: it has the names of the systems. Then run Explore, a profile can be made from it"
+            Verdict.PARTLY -> "Share the file, then run Explore while parked: the missing values may be somewhere else"
+            Verdict.COMPLETE -> "Compare with the dash and photograph both. Share the file, then record a drive"
+        }
+    }
+
+    private fun exploreFile() = File(filesDir, "explored-${car.id}.txt")
+    /** Finished blocks as "#block", the DIDs found as "ECU DID bytes". */
+    private fun explored(): List<String> = exploreFile().let { if (it.exists()) it.readLines() else emptyList() }
+
+    private fun explore() {
+        val f = exploreFile()
+        val done = explored().filter { it.startsWith("#") }.map { it.drop(1) }.toSet()
+        val stop = AtomicBoolean()
+        val same = session.identity == Identity.SAME
+        runKit("explore", { elm, c, out, step ->
+            val e = Explorer(elm, c, out, Standstill(elm, c, same), done, stop) { block, found ->
+                f.appendText((listOf("#$block") + found).joinToString("\n") + "\n")
+            }
+            Triple(e.run(step), e.found, e.blocks)
+        }) { (why, found, blocks) ->
+            kitColor = if (why == Pause.FINISHED || why == Pause.STOPPED) GREEN else AMBER
+            kitNote = when (why) {
+                Pause.FINISHED -> "Everything was asked"
+                Pause.STOPPED -> "Stopped"
+                Pause.MOVING -> "Stopped, because the car moves"
+                Pause.TIME -> "5 minutes are over and the app cannot see whether the car stands still. Tick the box again to go on"
+                Pause.SILENT -> "The car went silent · set it to READY"
+            } + " · $found found in $blocks ranges this time, the next run goes on from here"
+            kitAdvice = "Share the file. What was found is also recorded during a drive"
+        }
+        if (kitRun == "explore") kitStop = stop
+        kitParked = false
+        build()
+    }
+
+    private fun startDrive() {
+        if (busy || driving || updater.busy) return
+        if (!session.ready) { showVerdict(null); build(); return }
+        openKit("drive")
+        val d = DriveLog(car, explored().filterNot { it.startsWith("#") })
+        session.drive = d
+        kitColor = GREEN
+        kitNote = "Recording the live values and ${d.size} uncertain addresses"
+        kitAdvice = "Leave the app on the screen. Do not touch the phone while driving"
+        build()
+    }
+
+    private fun endDrive() {
+        if (!driving) return
+        session.drive = null
+        kitNote = "The drive is saved"
+        kitAdvice = "Share the file when the car is parked"
+        closeKit()
+        if (page == Page.KIT) build()
+    }
+
+    private fun share(f: File) {
+        val i = files.share(f)
+        if (i == null) { kitNote = "This file is too long to share on Android 9 or older"; build(); return }
+        try { startActivity(i) } catch (e: ActivityNotFoundException) { kitNote = "No app can share a file here · it is in ${Recorder.FOLDER}"; build() }
+    }
+
+    private fun kitView(): View {
+        val left = column(); val right = column()
+        fun small() = LinearLayout.LayoutParams(-2, -2)
+        left.line("Field kit · ${car.name}", Color.WHITE, 24f)
+        left.line("Collects raw answers for the desk. It only reads, and never asks for the VIN", MUTED)
+        val list = files.list().filter { it != kitFile }
+        // The result first: on a phone it would otherwise be below the buttons.
+        val result = if (roomy()) right else left
+        kitLine = result.line(kitNote.ifEmpty { "Start with A" }, if (kitNote.isEmpty()) MUTED else kitColor, if (phone()) 17f else 20f)
+        if (kitAdvice.isNotEmpty()) result.line("Next: $kitAdvice", Color.WHITE)
+        if (kitAdvice.isNotEmpty() && !busy && !driving) list.firstOrNull()?.let { f ->
+            result.addView(button("Share the newest file") { share(f) }, small())
+        }
+        result.rule()
+        left.addView(EditText(this).apply {
+            hint = "Note for the file, e.g. dash 63 %, 12 345 km, A/C on"
+            setText(kitText)
+            textSize = 16f; setTextColor(Color.WHITE); setHintTextColor(MUTED)
+            isEnabled = kitRun == null && !driving
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable) { kitText = s.toString() }
+            })
+        }, LinearLayout.LayoutParams(-1, -2))
+        val free = !busy && !driving && !updater.busy
+        left.line("A  Quick check · a minute or two, parked", BLUE, 18f)
+        left.addView(button("Quick check") { quickCheck() }.apply { isEnabled = free }, small())
+        val blocks = explored().count { it.startsWith("#") }
+        left.line("B  Explore · looks for unknown values, parked, can be continued" + if (blocks > 0) " · $blocks ranges done" else "", BLUE, 18f)
+        val go = button(if (blocks > 0) "Continue exploring" else "Explore") { explore() }.apply { isEnabled = free && kitParked }
+        left.addView(CheckBox(this).apply {
+            text = "The car is parked, gear P"; textSize = 16f; setTextColor(Color.WHITE); minHeight = dp(48)
+            isChecked = kitParked; isEnabled = free
+            setOnCheckedChangeListener { _, on -> kitParked = on; go.isEnabled = free && on }
+        }, small())
+        if (kitRun == "explore") left.addView(button("Stop exploring") { kitStop.set(true) }, small()) else left.addView(go, small())
+        left.line("C  Drive log · start it before you drive, stop it when parked", BLUE, 18f)
+        left.addView(if (driving) button("Stop the drive log") { endDrive() } else button("Record a drive") { startDrive() }.apply { isEnabled = free }, small())
+
+        right.line("Files · also in ${Recorder.FOLDER}", Color.WHITE, 20f)
+        if (list.isEmpty()) right.line("None yet", MUTED)
+        for (f in list) right.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(TextView(context).apply { text = "${f.name}\n${maxOf(1, f.length() / 1024)} KB"; textSize = 14f; setTextColor(MUTED) },
+                LinearLayout.LayoutParams(0, -2, 1f))
+            addView(button("Share") { share(f) })
+        }, LinearLayout.LayoutParams(-1, -2))
+        right.line("Send files only to people you trust. Do not publish them", AMBER, 14f)
+        return ScrollView(this).apply { addView(split(left, right).apply { gravity = Gravity.TOP }) }
+    }
+
     // ---------------------------- recording ----------------------------
 
     private fun toggleRecording() {
@@ -641,6 +856,7 @@ class MainActivity : Activity() {
         scanStep = null
         updateLine = null
         carLine = null
+        kitLine = null
         bleList = null
         if (page != Page.INFO) finder.stop()
         regenLine = null
@@ -665,11 +881,13 @@ class MainActivity : Activity() {
             Page.LIVE -> boards[board].second
             Page.DIAG -> "Diagnostics"
             Page.INFO -> "Connection"
+            Page.KIT -> "Field kit"
         }
         bar.addView(TextView(this).apply {
             val name = car.name.replace(" ", "  ")
-            text = if (phone()) name else "$name      /      $title"
-            setTextColor(Color.WHITE)
+            val shown = if (car.trial) "${car.name} · trial" else name
+            text = if (phone()) shown else "$shown      /      $title"
+            setTextColor(if (car.trial) AMBER else Color.WHITE)
             textSize = if (phone()) 14f else 17f
             typeface = Typeface.DEFAULT_BOLD
             setCompoundDrawables(icons.get(7, BLUE), null, null, null)
@@ -688,6 +906,7 @@ class MainActivity : Activity() {
             Page.LIVE -> liveView()
             Page.DIAG -> diagView()
             Page.INFO -> infoView()
+            Page.KIT -> kitView()
         }
         root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f).apply { setMargins(inset, dp(4), inset, dp(4)) })
         root.rule()
@@ -701,7 +920,7 @@ class MainActivity : Activity() {
         val selected = when (page) {
             Page.LIVE -> board
             Page.DIAG -> boards.size
-            Page.INFO -> boards.size + 1
+            Page.INFO, Page.KIT -> boards.size + 1
         }
         val labels = boards.map { it.second } + listOf("Scan", if (updater.state == Update.AVAILABLE) "Update" else "Link")
         for ((i, label) in labels.withIndex()) {
@@ -714,7 +933,7 @@ class MainActivity : Activity() {
                 isFocusable = true
                 if (active) setBackgroundColor(PANEL)
                 setOnClickListener {
-                    if (active) return@setOnClickListener
+                    if (active && page != Page.KIT) return@setOnClickListener
                     target = null
                     if (i < boards.size) {
                         page = Page.LIVE
@@ -755,7 +974,7 @@ class MainActivity : Activity() {
     private val boards get() = BOARDS.filter { (b, _) -> when (b) {
         Board.BATTERY -> car.modules != null || car.has(Pid.CELL_MAX, Pid.CELL_MIN)
         Board.DRIVE -> car.has(Pid.MOTOR_RPM)
-        Board.TRIP -> car.has(Pid.CURRENT, Pid.PACK_V, Pid.MOTOR_RPM, Pid.ODOMETER)
+        Board.TRIP -> car.has(Pid.CURRENT, Pid.PACK_V) && (car.has(Pid.SPEED) || car.has(Pid.MOTOR_RPM, Pid.ODOMETER))
         Board.TEST -> car.has(Pid.DCDC_V, Pid.IMCU_12V)
         else -> true
     } }
@@ -897,7 +1116,7 @@ class MainActivity : Activity() {
         addView(top, LinearLayout.LayoutParams(-1, dp(if (wide()) 82 else 148)))
         tripBars = Bars(context, Trip.SHOWN).also { section(it, 1f) }
         val foot = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
-        val note = foot.line("Every ${Trip.SLICE_MIN} min · estimated from motor turns and odometer · foreground only · dashed: average", MUTED, 13f)
+        val note = foot.line("Every ${Trip.SLICE_MIN} min · estimated from ${if (car.has(Pid.SPEED)) "road speed" else "motor turns and odometer"} · foreground only · dashed: average", MUTED, 13f)
         note.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         if (!wide()) foot.addView(reset)
         addView(foot)
@@ -1079,6 +1298,7 @@ class MainActivity : Activity() {
         else metric(T_RPM, rpm) { "%,.0f rpm".fmt(it) }
         if (session.board == Board.DRIVE) {
             metric(T_TORQUE, s?.get(Pid.TORQUE)) { "%.0f".fmt(it) }
+            metric(T_SPEED, s?.get(Pid.SPEED)) { "%.0f km/h".fmt(it) }
             metric(T_MOTOR_TEMP, s?.get(Pid.MOTOR_TEMP)) { "%.0f °C".fmt(it) }
             val level = s?.get(Pid.REGEN)?.toInt()
             if (lastRegen != level || level == null) {
@@ -1107,7 +1327,7 @@ class MainActivity : Activity() {
         }
         metric(T_SPREAD, s?.spreadMv) { "%.0f mV".fmt(abs(it)) }
         metric(T_SOH, s?.get(Pid.SOH)) { "%.1f %%".fmt(it) }
-        metric(T_AUX, s?.get(Pid.AUX_12V)) { "%.0f V".fmt(it) }
+        metric(T_AUX, s?.get(Pid.AUX_12V)) { (if ((car[Pid.AUX_12V]?.scale ?: 1.0) < 1) "%.1f V" else "%.0f V").fmt(it) }
     }
 
     private fun set(key: String, text: String?, color: Int = Color.WHITE, units: String = "") {
@@ -1477,6 +1697,7 @@ class MainActivity : Activity() {
             chooseCar(c)
         }.apply { isEnabled = !busy && !updater.busy }, LinearLayout.LayoutParams(-2, -2))
         carLine = line(carText(), MUTED)
+        col.addView(button("Field kit") { page = Page.KIT; build() }, LinearLayout.LayoutParams(-2, -2))
         val log = column()
         // Beside the adapters on the car screen, so the update button needs no scrolling.
         if (!roomy()) log.rule()
@@ -1522,7 +1743,7 @@ class MainActivity : Activity() {
         minimumWidth = dp(56)
         minHeight = dp(46)
         minimumHeight = dp(46)
-        val primary = label == "Record CSV" || label == "Scan codes" || label.startsWith("✓ ")
+        val primary = label == "Record CSV" || label == "Share the newest file" || label == "Scan codes" || label.startsWith("✓ ")
         val fill = when {
             primary -> BLUE
             label == HOLD -> RED
@@ -1573,7 +1794,8 @@ class MainActivity : Activity() {
         const val T_MOTOR_TEMP = "Motor temperature"
         const val T_REGEN = "Regen level"
         const val T_ODO = "Odometer"
-        val DRIVE_TILES = listOf(T_MOTOR_TEMP to "Motor temp", T_TORQUE to "Torque · raw",
+        const val T_SPEED = "Road speed"
+        val DRIVE_TILES = listOf(T_SPEED to "Speed", T_MOTOR_TEMP to "Motor temp", T_TORQUE to "Torque · raw",
             T_ODO to "Odometer", T_REGEN to "Regen level")
         const val T_DCDC_V = "DC-DC output"
         const val T_DCDC_A = "DC-DC current"
@@ -1593,7 +1815,7 @@ class MainActivity : Activity() {
             T_RPM to arrayOf(Pid.MOTOR_RPM), T_SOH to arrayOf(Pid.SOH), T_AUX to arrayOf(Pid.AUX_12V),
             T_TEMP to arrayOf(Pid.TEMP_LO, Pid.TEMP_HI), T_SPREAD to arrayOf(Pid.CELL_MAX, Pid.CELL_MIN),
             T_MOTOR_TEMP to arrayOf(Pid.MOTOR_TEMP), T_TORQUE to arrayOf(Pid.TORQUE),
-            T_ODO to arrayOf(Pid.ODOMETER), T_REGEN to arrayOf(Pid.REGEN),
+            T_ODO to arrayOf(Pid.ODOMETER), T_SPEED to arrayOf(Pid.SPEED), T_REGEN to arrayOf(Pid.REGEN),
             T_DCDC_A to arrayOf(Pid.DCDC_A), T_DCDC_W to arrayOf(Pid.DCDC_W),
             T_LOAD to arrayOf(Pid.DCDC_LOAD, Pid.DCDC_TEMP), T_FLAGS to arrayOf(Pid.DCDC_FLAGS),
             T_INSULATION to arrayOf(Pid.INSULATION))

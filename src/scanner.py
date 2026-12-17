@@ -38,6 +38,9 @@ def scan_range(elm: ELM327, header: str, prefix: str,
     found = []
 
     for b in range(lo, hi + 1):
+        # The VIN and the ECU serial number are personal data and are never read.
+        if f"{prefix[0:2]}{b:02X}".upper() in ("F190", "F18C"):
+            continue
         cmd = f"22 {prefix[0:2]} {b:02X}"
         elm.ser.flushInput()
         elm.ser.write((cmd + "\r").encode())

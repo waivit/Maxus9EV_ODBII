@@ -43,8 +43,12 @@ class TurnsPerKm(km: Double = 0.0, turns: Double = 0.0, private val save: (km: D
     }
 }
 
-/** Energy and distance since the app was opened, in slices of 5 minutes. */
-class Trip(private val scale: TurnsPerKm) {
+/**
+ * Energy and distance since the app was opened, in slices of 5 minutes. With [bySpeed]
+ * the distance comes from the road speed: then metres take the place of motor turns,
+ * and [scale] is [metres].
+ */
+class Trip(private val scale: TurnsPerKm, private val bySpeed: Boolean = false) {
     class Slice(val index: Int) {
         var kwh = 0.0; internal set
         var turns = 0.0; internal set
@@ -62,8 +66,10 @@ class Trip(private val scale: TurnsPerKm) {
     fun add(s: Snapshot) {
         val at = s.readAt(Pid.CURRENT) ?: return
         val kw = s.powerKw ?: return
-        val rpm = s[Pid.MOTOR_RPM]?.takeIf { abs(s.readAt(Pid.MOTOR_RPM)!! - at) <= SAME_ROUND } ?: return
-        add(at, kw, rpm)
+        val by = if (bySpeed) Pid.SPEED else Pid.MOTOR_RPM
+        val moving = s[by]?.takeIf { abs(s.readAt(by)!! - at) <= SAME_ROUND } ?: return
+        add(at, kw, if (bySpeed) moving * 1000 / 60 else moving)
+        if (bySpeed) return
         s[Pid.ODOMETER]?.takeIf { abs(s.readAt(Pid.ODOMETER)!! - at) <= SAME_ROUND }?.let(scale::odometer)
     }
 
@@ -100,6 +106,8 @@ class Trip(private val scale: TurnsPerKm) {
     fun per100(s: Slice) = km(s)?.takeIf { it >= MIN_KM }?.let { s.kwh / it * 100 }
 
     companion object {
+        /** 1000 metres are a km, nothing to learn. */
+        fun metres() = TurnsPerKm(TurnsPerKm.NEEDED_KM.toDouble(), TurnsPerKm.NEEDED_KM * 1000.0)
         const val SHOWN = 8
         const val SLICE_MIN = 5
         private const val SLICE_MS = SLICE_MIN * 60_000L

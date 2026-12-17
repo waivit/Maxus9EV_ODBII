@@ -13,7 +13,7 @@ class Release(val version: String, val url: String, val size: Long, val sha256: 
 /** Picks and checks updates. No Android classes, so the rules can be unit tested. */
 object Releases {
     private const val REPO = "waivit/Maxus9EV_ODBII"
-    const val LIST_URL = "https://api.github.com/repos/$REPO/releases?per_page=20"
+    const val LIST_URL = "https://api.github.com/repos/$REPO/releases?per_page=100"
     private const val MAX_SIZE = 50_000_000L
     private val TAG = Regex("app-v(\\d{1,4}\\.\\d{1,4}\\.\\d{1,4})")
     private val DIGEST = Regex("sha256:([0-9a-f]{64})")

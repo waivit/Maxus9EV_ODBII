@@ -61,6 +61,10 @@ class CarProfile private constructor(
     val ecus: List<Ecu>, private val specs: Map<Pid, Spec>, val modules: Modules?, val dashFit: DashFit?,
     private val identEcu: String, private val identDid: String, private val identText: String,
     val codeSource: String, private val meanings: Map<String, String>,
+    /** Nothing in it was checked in a car yet. The screen says so on every page. */
+    val trial: Boolean,
+    /** Addresses the field kit records although their meaning is open. */
+    val extras: List<Extra>,
 ) {
     operator fun get(p: Pid): Spec? = specs[p]
 
@@ -108,7 +112,8 @@ class CarProfile private constructor(
                     DashFit(it.getDouble("scale"), it.getDouble("offset"), it.getDouble("from"), it.getDouble("to"))
                 }, ecu(ident, "ecu"), did(ident.getString("did")),
                 ident.getString("contains").also { require(it.length >= 3) { "identify: the text is too short" } },
-                codes?.getString("source").orEmpty(), meanings)
+                codes?.getString("source").orEmpty(), meanings, o.optBoolean("trial"),
+                o.optJSONArray("extras")?.objects().orEmpty().map { Extra(ecu(it, "ecu"), did(it.getString("did")), it.optString("about")) })
         }
 
         private fun spec(key: String, o: JSONObject): Spec {
@@ -136,7 +141,7 @@ class CarProfile private constructor(
 
         private fun did(s: String) = s.also {
             require(DID.matches(it)) { "bad DID $it" }
-            require(it != "F190") { "the VIN is never read" }
+            require(it != "F190" && it != "F18C") { "the VIN and the serial number are never read" }
         }
 
         private fun JSONArray.objects() = List(length()) { getJSONObject(it) }

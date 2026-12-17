@@ -2,13 +2,14 @@ package app.maxus9.dash.core
 
 /**
  * The values the app can show, for any car. Where a car keeps them is in its
- * [CarProfile]. Gear and road speed are missing on purpose: the MAXUS 9 returns
- * nothing for them (docs/findings/00-hypotheses.md).
+ * [CarProfile]. The MAXUS 9 returns nothing for gear and road speed
+ * (docs/findings/00-hypotheses.md).
  */
 enum class Pid {
     CURRENT,        // + = the pack is supplying power
     PACK_V, SOC, SOH, CELL_MAX, CELL_MIN, TEMP_HI, TEMP_LO,
     MOTOR_RPM, AUX_12V, TORQUE, MOTOR_TEMP, REGEN, ODOMETER,
+    SPEED,          // km/h. The trip uses it where there is one
 
     // The 12 V board.
     DCDC_V, DCDC_A, DCDC_W, DCDC_LOAD, DCDC_TEMP, DCDC_FLAGS, IMCU_12V, INSULATION,
@@ -93,7 +94,7 @@ class Snapshot(
     }
 
     companion object {
-        val FAST = setOf(Pid.CURRENT, Pid.PACK_V, Pid.MOTOR_RPM, Pid.TORQUE,
+        val FAST = setOf(Pid.CURRENT, Pid.PACK_V, Pid.MOTOR_RPM, Pid.SPEED, Pid.TORQUE,
             Pid.DCDC_V, Pid.DCDC_A, Pid.DCDC_W, Pid.IMCU_12V, Pid.OBD_12V)
         const val FAST_AGE = 5_000L
         const val SLOW_AGE = 30_000L
@@ -207,7 +208,7 @@ class LiveReader(
         }
 
         /** Needed on every board, so the trip has no holes. Read first and close together. */
-        private val TRIP = listOf(Pid.CURRENT, Pid.PACK_V, Pid.MOTOR_RPM)
+        private val TRIP = listOf(Pid.CURRENT, Pid.PACK_V, Pid.MOTOR_RPM, Pid.SPEED)
 
         // Often enough to see when a km is full.
         private val ODOMETER = listOf(Pid.ODOMETER) to 4_000L

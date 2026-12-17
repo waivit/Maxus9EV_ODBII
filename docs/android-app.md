@@ -18,8 +18,9 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | – | 12 V test board, code meanings, stored records (0.6.0) | desk: unit tests pass, APK builds. Car pending (H12–H15) |
 | – | Consumption per 5 minutes (0.7.0) | driven 2026-12-17: close to the car's own figure, judged by eye |
 | – | New look (0.8.0), fewer requests and steady module bars (0.8.2) | 0.8.0: Overview seen on the box 2026-12-17. 0.8.2: desk only |
-| – | Car profiles, renamed EV Dash (0.9.0) | desk: same commands and screens as 0.8.2 in a replay. Not in the car yet |
-| – | BLE adapters (0.10.0) | desk: pretend radio only. Needs a real BLE adapter (H16) |
+| – | Car profiles, renamed EV Dash (0.9.0) | released with 0.10.0 |
+| – | BLE adapters (0.10.0) | at the car 2026-12-17: updated inside the app, the old Classic adapter still connects. BLE itself: pretend radio only (H16) |
+| – | Field kit, trial profile for the Aion V (0.11.0) | desk: pretend cars only (H17) |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
 
 Versions 0.1.0 and 0.2.0 send **read requests only**. From 0.3.0 the app can also
@@ -63,11 +64,12 @@ test is 12 V, Diag is Scan and Connection is Link.
 | Energy | kWh/100 km per 5 minutes, see below |
 | 12 V | see below |
 | Scan | trouble codes, see below |
-| Link | choice of the ELM327 and the car, updates, latest commands |
+| Link | choice of the ELM327 and the car, updates, latest commands, and the [field kit](field-kit.md) (from 0.11.0) |
 
 **The car (from 0.9.0).** What the app knows about a car is in one file, see
 [`car-profiles.md`](car-profiles.md). The car is chosen in **Link**, and the MAXUS 9 is the
-first choice. Pages and tiles without values for that car are left out. After
+first choice. A car nobody has checked yet says **trial** in amber on every page: the Aion V
+(from 0.11.0, [note 20](findings/20-aion-v-sources.md)). Pages and tiles without values for that car are left out. After
 connecting, the app asks the car for its model once:
 - **Same model:** it reads as usual.
 - **Another model:** it reads and shows nothing, because the same address can mean

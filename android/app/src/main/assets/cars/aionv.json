@@ -1,0 +1,52 @@
+{
+  "format": 1,
+  "id": "aionv",
+  "name": "Aion V",
+  "also": "GAC, from 2024",
+  "trial": true,
+  "credit": "Addresses and formulas: OBDb/GAC-Aion-V (CC BY-SA 4.0) and fixszigma/aion-v-dashboard, see docs/findings/20-aion-v-sources.md",
+  "identify": { "ecu": "7E2", "did": "F197", "contains": "UAES_BMS" },
+  "ecus": [
+    { "id": "7E2", "name": "Battery (BMS)", "about": "Battery management" },
+    { "id": "7E3", "name": "Vehicle control (VCU)", "about": "Vehicle control" },
+    { "id": "7E4", "name": "Motor (MCU)", "about": "Motor controller" },
+    { "id": "7E6", "name": "Charger and DC-DC (CCU)", "about": "Charger & DC/DC" }
+  ],
+  "values": {
+    "CURRENT": { "ecu": "7E2", "did": "1404", "bytes": 2, "scale": 0.1, "offset": -800, "min": -800, "max": 1000, "confirmed": false, "source": "note 20, a guess of one source" },
+    "PACK_V": { "ecu": "7E2", "did": "1401", "bytes": 2, "scale": 0.1, "offset": 0, "min": 200, "max": 500, "confirmed": false, "source": "note 20, two sources" },
+    "SOC": { "ecu": "7E2", "did": "111A", "bytes": 2, "scale": 1, "offset": 0, "min": 0, "max": 100, "confirmed": false, "source": "note 20, two sources" },
+    "CELL_MAX": { "ecu": "7E2", "did": "2020", "bytes": 2, "scale": 0.001, "offset": -5, "min": 1.5, "max": 4.5, "confirmed": false, "source": "note 20, two sources" },
+    "CELL_MIN": { "ecu": "7E2", "did": "2022", "bytes": 2, "scale": 0.001, "offset": -5, "min": 1.5, "max": 4.5, "confirmed": false, "source": "note 20, two sources" },
+    "TEMP_HI": { "ecu": "7E2", "did": "2024", "bytes": 1, "scale": 1, "offset": -40, "min": -39, "max": 120, "confirmed": false, "source": "note 20, two sources" },
+    "TEMP_LO": { "ecu": "7E2", "did": "2026", "bytes": 1, "scale": 1, "offset": -40, "min": -39, "max": 120, "confirmed": false, "source": "note 20, two sources" },
+    "AUX_12V": { "ecu": "7E2", "did": "1000", "bytes": 1, "scale": 0.1, "offset": 0, "min": 5, "max": 20, "confirmed": false, "source": "note 20, two sources" },
+    "MOTOR_RPM": { "ecu": "7E4", "did": "1110", "bytes": 2, "scale": 1, "offset": -32767, "min": -25000, "max": 25000, "confirmed": false, "source": "note 20, one source" },
+    "SPEED": { "ecu": "7E3", "did": "1477", "bytes": 2, "scale": 0.005, "offset": 0, "min": 0, "max": 250, "confirmed": false, "source": "note 20, two sources, one wheel" },
+    "MOTOR_TEMP": { "ecu": "7E3", "did": "144D", "bytes": 2, "scale": 1, "offset": -40, "min": -39, "max": 200, "confirmed": false, "source": "note 20, two sources" },
+    "TORQUE": { "ecu": "7E4", "did": "1408", "bytes": 2, "scale": 1, "offset": -1100, "min": -1100, "max": 5000, "confirmed": false, "source": "note 20, a guess of one source, unit unknown" }
+  },
+  "extras": [
+    { "ecu": "7E2", "did": "111E", "about": "health, or the charge limit: the sources disagree" },
+    { "ecu": "7E2", "did": "1002", "about": "health x 0.01 %, one source" },
+    { "ecu": "7E2", "did": "111B", "about": "raw charge?" },
+    { "ecu": "7E2", "did": "1400", "about": "odometer?" },
+    { "ecu": "7E2", "did": "1402", "about": "energy left?" },
+    { "ecu": "7E2", "did": "114D", "about": "energy charged so far, 0.1 kWh" },
+    { "ecu": "7E2", "did": "1189", "about": "energy used so far, 0.1 kWh" },
+    { "ecu": "7E2", "did": "1101", "about": "number of the highest cell" },
+    { "ecu": "7E2", "did": "1103", "about": "number of the lowest cell" },
+    { "ecu": "7E2", "did": "1151", "about": "112 cell voltages, a 300 byte reply" },
+    { "ecu": "7E2", "did": "1150", "about": "24 battery temperatures" },
+    { "ecu": "7E3", "did": "146B", "about": "charge x 0.5 %" },
+    { "ecu": "7E3", "did": "1478", "about": "second wheel" },
+    { "ecu": "7E3", "did": "1479", "about": "third wheel" },
+    { "ecu": "7E3", "did": "147A", "about": "fourth wheel" },
+    { "ecu": "7E3", "did": "2103", "about": "gear?" },
+    { "ecu": "7E3", "did": "2313", "about": "discharge limit, or pack voltage" },
+    { "ecu": "7E4", "did": "1100", "about": "voltage at the inverter" },
+    { "ecu": "7E6", "did": "1000", "about": "DC-DC output x 0.01 V?" },
+    { "ecu": "7E6", "did": "1109", "about": "DC-DC current?" },
+    { "ecu": "7E6", "did": "110B", "about": "DC-DC current?" }
+  ]
+}

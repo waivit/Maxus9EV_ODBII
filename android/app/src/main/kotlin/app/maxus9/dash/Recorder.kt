@@ -63,5 +63,5 @@ class Recorder(private val app: Context, private val log: (String) -> Unit) {
         return app.contentResolver.openOutputStream(uri) ?: throw IOException("file not writable")
     }
 
-    private companion object { const val FOLDER = "Download/EVDash" }
+    companion object { const val FOLDER = "Download/EVDash" }
 }

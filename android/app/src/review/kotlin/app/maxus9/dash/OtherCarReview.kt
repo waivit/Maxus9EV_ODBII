@@ -74,7 +74,7 @@ class OtherCarReview {
         tab("Link"); save("link")
         for (p in Phase.values()) a.javaClass.getDeclaredMethod("onPhase", Phase::class.java, Int::class.java).apply { isAccessible = true }.invoke(a, p, 1)
 
-        call("chooseCar", CarProfile::class.java, (field("cars").get(a) as List<*>).single()!!)
+        call("chooseCar", CarProfile::class.java, (field("cars").get(a) as List<*>).first { (it as CarProfile).id == "maxus9" }!!)
         assertNull("nothing of the other car is left", field("scan").get(a)); assertNull(field("snapshot").get(a))
         assertEquals(7, tabs().childCount)
         assertEquals(50.0, (field("scale").get(a) as TurnsPerKm).learnedKm, 0.0)

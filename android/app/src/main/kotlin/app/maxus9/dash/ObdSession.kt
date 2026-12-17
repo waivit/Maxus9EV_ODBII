@@ -18,11 +18,13 @@ import app.maxus9.dash.core.Dtc
 import app.maxus9.dash.core.DtcClearer
 import app.maxus9.dash.core.DtcReader
 import app.maxus9.dash.core.DtcScan
+import app.maxus9.dash.core.DriveLog
 import app.maxus9.dash.core.Elm327
 import app.maxus9.dash.core.Extremes
 import app.maxus9.dash.core.FreezeReader
 import app.maxus9.dash.core.FreezeReply
 import app.maxus9.dash.core.Identity
+import app.maxus9.dash.core.KitLog
 import app.maxus9.dash.core.Link
 import app.maxus9.dash.core.LiveReader
 import app.maxus9.dash.core.Snapshot
@@ -102,12 +104,26 @@ class ObdSession(
         ({ onFreezeDone(r) })
     }, { onFreezeDone(null) }))
 
+    /** Gets every command and reply while a field kit file is open. Set it before [field] or [drive]. */
+    @Volatile var kit: KitLog? = null
+    /** Read beside the live values while a drive is recorded. */
+    @Volatile var drive: DriveLog? = null
+
+    /** Queues a run of the field kit. [done] gets null when the link was lost. */
+    fun <T> field(work: (Elm327, CarProfile, (String) -> Unit) -> T, done: (T?) -> Unit): Boolean = submit(Job({ elm, car, step ->
+        val r = work(elm, car, step)
+        ({ done(r) })
+    }, { done(null) }))
+
+    /** An ELM327 is connected and answers. */
+    val ready get() = run?.ready ?: false
+
     private fun submit(job: Job): Boolean = run?.submit(job) ?: false
 
     private inner class Run(private val dongle: Dongle, private val car: CarProfile, private val previous: Thread?) {
         @Volatile private var cancelled = false
         @Volatile private var socket: Closeable? = null
-        @Volatile private var ready = false        // adapter initialised on this link
+        @Volatile var ready = false; private set   // adapter initialised on this link
         @Volatile private var job: Job? = null
         val thread = Thread(::loop, "obd")
 
@@ -196,7 +212,7 @@ class ObdSession(
         }
 
         private fun read(link: Link, onLive: () -> Unit) {
-            val elm = Elm327(link, log, SystemClock::elapsedRealtime)
+            val elm = Elm327(link, { line -> log(line); kit?.tap(line) }, SystemClock::elapsedRealtime)
             elm.init()
             val live = LiveReader(elm, car, SystemClock::elapsedRealtime, extremes::add)
             val check = CarCheck(elm, car)
@@ -212,6 +228,8 @@ class ObdSession(
                 val who = check.ask()
                 if (who == Identity.OTHER) onLive()
                 val ok = if (who == Identity.OTHER) 0 else live.cycle(shown)
+                // Another model shows nothing, but its raw answers are worth even more.
+                val recording = drive?.takeIf { ok > 0 || who == Identity.OTHER }?.also { it.round(elm) } != null
                 val snap = live.snapshot()
                 if (ok > 0) { onLive(); check.answered() }
                 if (!cancelled) identity = check.result
@@ -225,7 +243,7 @@ class ObdSession(
                 // Ask a sleeping car rarely: it may be off with the box still on.
                 // The test board keeps watching: the adapter's own voltage still works.
                 val ended = SystemClock.elapsedRealtime()
-                val until = if (ok == 0 && (shown != Board.TEST || who == Identity.OTHER)) ended + 5000
+                val until = if (ok == 0 && !recording && (shown != Board.TEST || who == Identity.OTHER)) ended + 5000
                     else maxOf(begun + LiveReader.roundMs(shown), ended + 50)
                 while (job == null && board == shown) {
                     val left = until - SystemClock.elapsedRealtime()

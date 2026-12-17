@@ -44,6 +44,18 @@ android {
 }
 
 dependencies {
+    if (project.hasProperty("dashReview")) {
+        testImplementation("org.robolectric:robolectric:4.14.1")
+    }
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")     // android.jar only has stubs of it
+}
+
+// Opt in so the regular JVM suite and the APK require no extra dependencies.
+if (project.hasProperty("dashReview")) {
+    android.sourceSets["test"].java.srcDir("src/review/kotlin")
+    android.testOptions.unitTests.isIncludeAndroidResources = true
+    tasks.withType<Test>().configureEach {
+        systemProperty("review.dir", layout.buildDirectory.dir("review/" + project.property("dashReview")).get().asFile)
+    }
 }

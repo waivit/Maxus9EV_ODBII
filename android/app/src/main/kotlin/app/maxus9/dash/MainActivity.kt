@@ -1,6 +1,15 @@
 package app.maxus9.dash
 
 import android.Manifest
+import app.maxus9.dash.Palette.BLUE
+import app.maxus9.dash.Palette.NIGHT
+import app.maxus9.dash.Palette.PANEL
+import app.maxus9.dash.Palette.MUTED
+import app.maxus9.dash.Palette.RED
+import app.maxus9.dash.Palette.GREEN
+import app.maxus9.dash.Palette.PICKED
+import app.maxus9.dash.Palette.LINE
+import app.maxus9.dash.Palette.AMBER
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ActivityNotFoundException
@@ -20,9 +29,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.text.SpannableString
-import android.text.style.ForegroundColorSpan
-import android.text.style.RelativeSizeSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -70,8 +76,9 @@ class MainActivity : Activity() {
     private class Target(val codes: List<Pair<DtcReply, Dtc>>, val all: Boolean) {
         val ecus get() = codes.map { it.first }.distinctBy { it.ecu }
     }
-    private class Tile(val name: TextView, val value: TextView)
+    private class Tile(val name: TextView, val value: Readout)
 
+    private val icons by lazy { DashIcons(this) }
     private lateinit var session: ObdSession
     private lateinit var updater: Updater
     private lateinit var status: TextView
@@ -80,11 +87,11 @@ class MainActivity : Activity() {
     private val tiles = LinkedHashMap<String, Tile>()
     private lateinit var scale: TurnsPerKm
     private lateinit var trip: Trip            // starts with the app, see [onCreate]
-    private var tripLine: TextView? = null
+    private var regenLine: TextView? = null
     private var tripBars: Bars? = null
     private var powerBar: Gauge? = null
     private var socBar: Gauge? = null
-    private val moduleViews = mutableListOf<TextView>()
+    private val moduleViews = mutableListOf<ModuleCell>()
     private var logView: TextView? = null
 
     private var reading = true                 // the user's start/stop choice, kept between runs
@@ -202,10 +209,10 @@ class MainActivity : Activity() {
         val bt = adapter
         when {
             bt == null -> setStatus("This device has no Bluetooth the app can use", RED)
-            !hasPermission() -> setStatus("Bluetooth is not allowed yet · open Connection", RED)
+            !hasPermission() -> setStatus("Bluetooth is not allowed yet · open Link", RED)
             !bt.isEnabled -> setStatus("Bluetooth is off · turn it on in the system settings", RED)
             else -> chosenDevice(bt)?.let(session::start)
-                ?: setStatus("No ELM327 chosen · open Connection", RED)
+                ?: setStatus("No ELM327 chosen · open Link", RED)
         }
     }
 
@@ -467,7 +474,7 @@ class MainActivity : Activity() {
 
     private fun setStatus(text: String, color: Int) {
         statusText = text; statusColor = color
-        status.text = "●  $text"; status.setTextColor(color)
+        status.update(if (text == "Reading from the car") "●  LIVE" else "●  $text", color)
     }
 
     private fun addLog(line: String) {
@@ -484,7 +491,7 @@ class MainActivity : Activity() {
         logView = null
         scanStep = null
         updateLine = null
-        tripLine = null
+        regenLine = null
         tripBars = null
         powerBar = null
         socBar = null
@@ -493,58 +500,101 @@ class MainActivity : Activity() {
         recordLine = null
         session.board = if (page == Page.LIVE) BOARDS[board].first else Board.IDLE
         if (session.board != Board.TEST) stopRecording()
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.BLACK)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+        val root = column().apply {
+            setBackgroundColor(NIGHT)
             fitsSystemWindows = true
         }
-        val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        status = TextView(this).apply { textSize = 17f; maxLines = 2 }
-        // On a phone held upright the buttons leave no room for the status.
-        if (phone()) root.addView(status, LinearLayout.LayoutParams(-1, -2))
-        else bar.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
-        for ((p, label) in listOf(Page.LIVE to "Live", Page.DIAG to "Diag",
-            Page.INFO to if (updater.state != Update.AVAILABLE) "Connection" else if (phone()) "Update" else "Connection · update"))
-            bar.addView(button(label) { page = p; target = null; build() }.apply { isEnabled = p != page })
-        // Kept apart from the page buttons, so it is not hit by mistake.
-        bar.addView(button(if (reading) "Stop" else "Read") { setReading(!reading) }.apply { isEnabled = !busy },
-            LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(14) })
+        val inset = dp(if (phone()) 16 else if (roomy()) 36 else 20)
+        val bar = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(inset, 0, inset, 0)
+        }
+        val title = when (page) {
+            Page.LIVE -> BOARDS[board].second
+            Page.DIAG -> "Diagnostics"
+            Page.INFO -> "Connection"
+        }
+        bar.addView(TextView(this).apply {
+            text = if (phone()) "MAXUS  9" else "MAXUS  9      /      $title"
+            setTextColor(Color.WHITE)
+            textSize = if (phone()) 14f else 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setCompoundDrawables(icons.get(7, BLUE), null, null, null)
+            compoundDrawablePadding = dp(8)
+        })
+        status = TextView(this).apply {
+            textSize = if (phone()) 13f else 16f
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setPadding(dp(8), 0, dp(10), 0)
+        }
+        bar.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
+        bar.addView(button(if (reading) "Stop" else "Read") { setReading(!reading) }.apply { isEnabled = !busy })
         root.addView(bar, LinearLayout.LayoutParams(-1, -2))
+        root.rule()
         val body = when (page) {
             Page.LIVE -> liveView()
             Page.DIAG -> diagView()
             Page.INFO -> infoView()
         }
-        root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f).apply { setMargins(inset, dp(4), inset, dp(4)) })
+        root.rule()
+        root.addView(navigation())
         setContentView(root)
         setStatus(statusText, statusColor)
         showValues()
     }
 
-    /** The current board, with tabs. Swiping left or right changes it too. */
+    private fun navigation() = LinearLayout(this).apply {
+        val selected = when (page) {
+            Page.LIVE -> board
+            Page.DIAG -> BOARDS.size
+            Page.INFO -> BOARDS.size + 1
+        }
+        val labels = BOARDS.map { it.second } + listOf("Scan", if (updater.state == Update.AVAILABLE) "Update" else "Link")
+        for ((i, label) in labels.withIndex()) {
+            val active = selected == i
+            val color = if (active) BLUE else MUTED
+            val stacked = !roomy()
+            val tab = LinearLayout(context).apply {
+                gravity = Gravity.CENTER
+                isSelected = active
+                isFocusable = true
+                if (active) setBackgroundColor(PANEL)
+                setOnClickListener {
+                    if (active) return@setOnClickListener
+                    target = null
+                    if (i < BOARDS.size) {
+                        page = Page.LIVE
+                        if (board == i) build() else showBoard(i)
+                    } else {
+                        page = if (i == BOARDS.size) Page.DIAG else Page.INFO
+                        build()
+                    }
+                }
+                addView(TextView(context).apply {
+                    text = label
+                    gravity = Gravity.CENTER
+                    setTextColor(color)
+                    textSize = if (stacked) 11f else 16f
+                    val icon = icons.get(i, color)
+                    compoundDrawablePadding = dp(if (stacked) 3 else 8)
+                    if (stacked) setCompoundDrawables(null, icon, null, null)
+                    else setCompoundDrawables(icon, null, null, null)
+                })
+            }
+            addView(tab, LinearLayout.LayoutParams(0, dp(if (phone()) 60 else 52), 1f))
+        }
+    }
+
     private fun liveView(): View {
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val body = when (BOARDS[board].first) {
             Board.BATTERY -> batteryView()
-            Board.DRIVE -> grid(DRIVE_TILES)
+            Board.DRIVE -> mainView(true)
             Board.TRIP -> tripView()
             Board.TEST -> testView()
             else -> mainView()
         }
-        col.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
-        val tabs = LinearLayout(this).apply { gravity = Gravity.CENTER }
-        for ((i, b) in BOARDS.withIndex()) tabs.addView(TextView(this).apply {
-            text = (if (i == board) "●  " else "○  ") + b.second
-            textSize = if (phone()) 13f else 16f
-            gravity = Gravity.CENTER
-            minHeight = dp(34)
-            (if (phone()) dp(5) else dp(18)).let { setPadding(it, 0, it, 0) }
-            setTextColor(if (i == board) Color.WHITE else MUTED)
-            setOnClickListener { showBoard(i) }
-        })
-        col.addView(tabs, LinearLayout.LayoutParams(-1, -2))
-        return SwipeFrame(this) { step -> showBoard(board + step) }.apply { addView(col) }
+        return SwipeFrame(this) { step -> showBoard(board + step) }.apply { addView(body) }
     }
 
     private fun showBoard(i: Int) {
@@ -558,83 +608,131 @@ class MainActivity : Activity() {
 
     private fun wide() = resources.configuration.let { it.screenWidthDp >= it.screenHeightDp }
 
-    private fun grid(keys: List<String>): LinearLayout {
-        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        for (row in keys.chunked(if (wide()) 3 else 2)) {
-            val line = LinearLayout(this)
-            for (key in row) line.addView(tile(key), LinearLayout.LayoutParams(0, -1, 1f).margin())
-            grid.addView(line, LinearLayout.LayoutParams(-1, 0, 1f))
+    private fun roomy() = resources.configuration.screenWidthDp >= 1000
+    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    private fun LinearLayout.rule() = addView(View(context).apply { setBackgroundColor(LINE) },
+        LinearLayout.LayoutParams(-1, dp(1)))
+
+    private fun LinearLayout.section(view: View, weight: Float) =
+        addView(view, LinearLayout.LayoutParams(-1, 0, weight))
+
+    private fun LinearLayout.cell(view: View, weight: Float = 1f) =
+        addView(view, LinearLayout.LayoutParams(0, -1, weight))
+
+    private fun grid(keys: List<Pair<String, String>>, columns: Int, size: Int) = column().apply {
+        for (row in keys.chunked(columns)) {
+            val line = LinearLayout(context)
+            for ((key, label) in row) line.cell(tile(key, size, label))
+            section(line, 1f)
         }
-        return grid
     }
 
-    /** Power and charge large with a bar each, the other values small below. */
-    private fun mainView(): View {
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val power = Gauge(this, listOf(-60, 0, 60, 120, 180), AMBER, GREEN).also { powerBar = it }
-        val soc = Gauge(this, listOf(0, 50, 100), GREEN, GREEN).also { socBar = it }
-        val big = LinearLayout(this)
-        for ((key, gauge, weight) in listOf(Triple(T_POWER, power, 1.5f), Triple(T_SOC, soc, 1f))) {
-            val t = tile(key, 96).apply { addView(gauge, LinearLayout.LayoutParams(-1, -2)) }
-            big.addView(t, LinearLayout.LayoutParams(0, -1, weight).margin())
+    private fun mainView(drive: Boolean = false) = column().apply {
+        val horizontal = wide()
+        val primary = LinearLayout(context).apply {
+            orientation = if (horizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
         }
-        col.addView(big, LinearLayout.LayoutParams(-1, 0, 1.5f))
-        if (wide()) {
-            val line = LinearLayout(this)
-            for ((key, label) in SMALL) line.addView(tile(key, 32, label), LinearLayout.LayoutParams(0, -1, 1f).margin())
-            col.addView(line, LinearLayout.LayoutParams(-1, 0, 1f))
+        val power = tile(T_POWER, 126)
+        powerBar = Gauge(context, listOf(-60, 0, 60, 120, 180), BLUE, GREEN).also { power.addView(it) }
+        val second = if (drive) tile(T_RPM, 112, "MOTOR SPEED") else tile(T_SOC, 112)
+        if (drive) {
+            regenLine = second.line("", GREEN, 16f)
         } else {
-            col.addView(grid(SMALL.map { it.first }), LinearLayout.LayoutParams(-1, 0, 4f))
+            socBar = Gauge(context, listOf(0, 50, 100), GREEN, GREEN).also { second.addView(it) }
         }
-        return col
+        if (horizontal) {
+            primary.cell(power, 1.4f)
+            primary.addView(View(context).apply { setBackgroundColor(LINE) },
+                LinearLayout.LayoutParams(dp(1), -1).apply { setMargins(dp(24), dp(20), dp(24), dp(20)) })
+            primary.cell(second)
+        } else {
+            primary.section(power, 1.15f)
+            primary.section(second, 1f)
+        }
+        section(primary, if (horizontal && roomy()) 2.35f else 1.5f)
+        rule()
+        val metrics = if (drive) DRIVE_TILES else SMALL
+        section(grid(metrics, if (roomy()) metrics.size else if (horizontal) 4 else 2,
+            if (drive) 36 else 26), 1f)
     }
 
-    private fun batteryView(): View {
-        val columns = if (wide()) 4 else 2
-        val rows = Module.DIDS.indices.chunked(columns)
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val top = LinearLayout(this)
-        for (key in listOf(T_CELL_MAX, T_CELL_MIN, T_SPREAD))
-            top.addView(tile(key), LinearLayout.LayoutParams(0, -1, 1f).margin())
-        col.addView(top, LinearLayout.LayoutParams(-1, 0, 1.6f))
-        col.line("Lowest / highest cell per module · formula not confirmed on the MAXUS 9 yet", AMBER, 14f)
-        for (row in rows) {
-            val line = LinearLayout(this)
-            for (i in row) line.addView(TextView(this).apply {
-                textSize = 15f
-                maxLines = 2
-                gravity = Gravity.CENTER
-                background = panel()
-                moduleViews += this
-            }, LinearLayout.LayoutParams(0, -1, 1f).margin())
-            col.addView(line, LinearLayout.LayoutParams(-1, 0, 1f))
+    private class ModuleCell(val volts: TextView, val temps: TextView, val range: CellRange)
+    private fun batteryView() = column().apply {
+        val top = LinearLayout(context)
+        top.cell(tile(T_CELL_MAX, 46, "High"))
+        top.cell(tile(T_SPREAD, 46, "Spread"))
+        top.cell(tile(T_CELL_MIN, 46, "Low"))
+        section(top, if (wide()) 1.4f else 1f)
+        line("Module readings unconfirmed on MAXUS 9", AMBER, 14f)
+        for (row in Module.DIDS.indices.chunked(if (wide()) 4 else 2)) {
+            val line = LinearLayout(context)
+            for (i in row) {
+                val box = column().apply {
+                    background = panel()
+                    setPadding(dp(8), dp(2), dp(8), dp(2))
+                }
+                val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+                header.line("%02d".fmt(i + 1), BLUE, 14f)
+                val volts = fitted(17).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
+                header.cell(volts)
+                box.section(header, 1f)
+                val range = CellRange(context)
+                box.addView(range, LinearLayout.LayoutParams(-1, dp(5)))
+                val temps = fitted(15).apply {
+                    gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                    setTextColor(MUTED)
+                }
+                box.section(temps, 1f)
+                moduleViews += ModuleCell(volts, temps, range)
+                line.addView(box, LinearLayout.LayoutParams(0, -1, 1f).margin())
+            }
+            section(line, 1f)
         }
-        return col
     }
 
-    private fun tripView(): View {
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        tripLine = TextView(this).apply { textSize = if (phone()) 16f else 20f; setTextColor(Color.WHITE) }
-        top.addView(tripLine, LinearLayout.LayoutParams(0, -2, 1f))
-        top.addView(button("Reset trip") { trip = Trip(scale); showValues() })
-        col.addView(top, LinearLayout.LayoutParams(-1, -2))
-        tripBars = Bars(this, Trip.SHOWN).also { col.addView(it, LinearLayout.LayoutParams(-1, 0, 1f)) }
-        col.line("kWh/100 km per ${Trip.SLICE_MIN} minutes · estimated from motor turns and the odometer · " +
-            "counts only while this app is on the screen", MUTED, 13f)
-        return col
+    private fun showModules(snapshot: Snapshot?) {
+        val values = moduleViews.indices.map { snapshot?.module(it) }
+        val min = values.minOfOrNull { if (it == null) Double.MAX_VALUE else minOf(it.v1, it.v2) } ?: return
+        val max = values.maxOfOrNull { if (it == null) 0.0 else maxOf(it.v1, it.v2) } ?: return
+        for ((i, view) in moduleViews.withIndex()) {
+            val m = values[i]
+            view.volts.update(m?.let { "%.3f / %.3f V".fmt(it.v1, it.v2) } ?: "--")
+            view.temps.update(m?.let { "%.1f / %.1f °C".fmt(it.t1, it.t2) } ?: "--")
+            view.range.show(m?.let { minOf(it.v1, it.v2) }, m?.let { maxOf(it.v1, it.v2) },
+                min, maxOf(0.001, max - min))
+        }
     }
+
+    private fun tripView() = column().apply {
+        val stats = grid(listOf("avg" to "Trip average", "km" to "Distance", "energy" to "Energy",
+            "duration" to "Duration"), if (wide()) 4 else 2, 28)
+        val reset = button("Reset trip") { trip = Trip(scale); showValues() }
+        val top = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            cell(stats)
+            if (wide()) addView(reset)
+        }
+        addView(top, LinearLayout.LayoutParams(-1, dp(if (wide()) 82 else 148)))
+        tripBars = Bars(context, Trip.SHOWN).also { section(it, 1f) }
+        val foot = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+        val note = foot.line("Every ${Trip.SLICE_MIN} min · estimated from motor turns and odometer · foreground only", MUTED, 13f)
+        note.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        if (!wide()) foot.addView(reset)
+        addView(foot)
+    }
+
+    // Keep full precision in Trip. Sub-tenth changes do not need another chart redraw.
+    private fun chartValue(value: Double) = kotlin.math.round(value * 10) / 10
 
     private fun showTrip() {
         val chart = tripBars ?: return
         val all = trip.total
         val average = trip.per100(all)
-        tripLine?.text = listOfNotNull(
-            average?.let { "This trip: %.1f kWh/100 km".fmt(it) } ?: "This trip",
-            trip.km(all)?.let { "%.1f km".fmt(it) }
-                ?: "learning distance: ${scale.learnedKm.toInt()} of ${TurnsPerKm.NEEDED_KM} km",
-            "%.1f kWh".fmt(all.kwh).replace('-', '−'),
-            "${all.millis / 60_000} min").joinToString(" · ")
+        set("avg", average?.let { "%.1f kWh/100 km".fmt(it) }, BLUE)
+        set("km", trip.km(all)?.let { "%.1f km".fmt(it) }
+            ?: "Learning ${scale.learnedKm.toInt()}/${TurnsPerKm.NEEDED_KM} km")
+        set("energy", "%.1f kWh".fmt(all.kwh).replace('-', '−'))
+        set("duration", "${all.millis / 60_000} min")
         val slices = trip.recent()
         chart.show(slices.map { s ->
             val v = trip.per100(s)
@@ -643,17 +741,21 @@ class MainActivity : Activity() {
                 s.millis == 0L -> "–"
                 v != null -> "%.0f".fmt(v).replace('-', '−')
                 else -> (if (trip.km(s) == null) "" else "P ") + "%.1f kWh".fmt(s.kwh).replace('-', '−')
-            }, v)
-        }, average)
+            }, v?.let(::chartValue))
+        }, average?.let(::chartValue))
     }
 
     /** Live check of the 12 V findings: docs/findings/18-ccu-dcdc-and-other-ecus.md. */
     private fun testView(): View {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        col.addView(grid(TEST_TILES), LinearLayout.LayoutParams(-1, 0, 1f))
+        col.section(grid(listOf(T_DCDC_V to "DC/DC", T_IMCU_V to "IMCU", T_OBD_V to "OBD plug"), 3, 46), 1f)
+        col.rule()
+        col.section(grid(TEST_TILES, if (roomy()) 6 else if (wide()) 3 else 2, 28),
+            if (roomy()) 1f else if (wide()) 1.6f else 2.5f)
+        col.rule()
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        recordLine = TextView(this).apply { textSize = 14f; maxLines = 2; setTextColor(MUTED) }
-        row.addView(recordLine, LinearLayout.LayoutParams(0, -2, 1f))
+        recordLine = TextView(this).apply { textSize = 14f; setTextColor(MUTED) }
+        if (phone()) col.addView(recordLine) else row.addView(recordLine, LinearLayout.LayoutParams(0, -2, 1f))
         row.addView(button("Reset lows") { session.extremes.reset(); recordNote = ""; showValues() })
         row.addView(button(if (recorder.active) "Stop recording" else "Record CSV") { toggleRecording() }
             .apply { isEnabled = recorder.active || reading })
@@ -668,14 +770,19 @@ class MainActivity : Activity() {
             set(key, v?.let { "%.1f V".fmt(it) }, if (v == null) MUTED else voltColor(v))
             val low = session.extremes[pid]?.low
             tiles[key]?.name?.run {
-                text = key + (low?.let { " · lowest %.1f".fmt(it) } ?: "")
-                setTextColor(if (low != null && low < LOW_V) RED else MUTED)
+                val source = when (pid) {
+                    Pid.DCDC_V -> "DC/DC"
+                    Pid.IMCU_12V -> "IMCU"
+                    else -> "OBD plug"
+                }
+                update(source + (low?.let { " · Low %.1f".fmt(it) } ?: ""),
+                    if (low != null && low < LOW_V) RED else MUTED)
             }
         }
         val wrong = s?.dcdcAddsUp == false
         set(T_DCDC_A, s?.get(Pid.DCDC_A)?.let { "%.0f A".fmt(it) })
         set(T_DCDC_W, s?.get(Pid.DCDC_W)?.let { "%,.0f W".fmt(it) }, if (wrong) AMBER else Color.WHITE)
-        tiles[T_DCDC_W]?.name?.text = T_DCDC_W + if (wrong) " · does not match V×A" else ""
+        tiles[T_DCDC_W]?.name?.update(if (wrong) "Power ≠ V×A" else "Power")
         set(T_DROP, s?.wiringDrop?.let { "%.1f V".fmt(it) })
         val load = s?.get(Pid.DCDC_LOAD)
         val temp = s?.get(Pid.DCDC_TEMP)
@@ -683,14 +790,14 @@ class MainActivity : Activity() {
         val flags = s?.get(Pid.DCDC_FLAGS)?.toLong()
         set(T_FLAGS, flags?.let { if (it == 0L) "none" else "%08X".fmt(it) }, if (flags == 0L) Color.WHITE else RED)
         set(T_INSULATION, s?.get(Pid.INSULATION)?.let { "%,.0f kΩ".fmt(it) })
-        line.text = when {
+        line.update(when {
             recorder.active -> "Recording ${recorder.rows} rows · ${recorder.place}"
             recordNote.isNotEmpty() -> recordNote
             else -> "Unconfirmed values · time of each low: " + Extremes.WATCHED.zip(listOf("DC-DC", "IMCU", "OBD"))
                 .joinToString(" · ") { (p, n) ->
                     n + " " + (session.extremes[p]?.let { stamp("HH:mm:ss", Date(it.lowAt)) } ?: "--")
                 }
-        }
+        }, if (recorder.active) GREEN else AMBER)
     }
 
     /** Limits from SAIC's MG4 manuals: fault below 9 V or above 16 V, normal from 12 V. */
@@ -698,77 +805,89 @@ class MainActivity : Activity() {
 
     private fun panel() = GradientDrawable().apply { setColor(PANEL); cornerRadius = dp(10).toFloat() }
 
-    private fun tile(key: String, most: Int = 72, label: String = key): LinearLayout {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = panel()
+    private fun fitted(limit: Int) = TextView(this).apply {
+        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        setTextColor(Color.WHITE)
+        maxLines = 1
+        includeFontPadding = false
+        setAutoSizeTextTypeUniformWithConfiguration(10, limit, 2, TypedValue.COMPLEX_UNIT_SP)
+    }
+
+    private fun tile(key: String, most: Int, label: String = key) = column().apply {
+        val hero = most >= 100
+        setPadding(dp(4), dp(if (hero) 10 else 4), dp(5), dp(4))
+        val name = fitted(if (phone()) 14 else 17).apply {
+            text = label
+            setTextColor(MUTED)
         }
-        val name = TextView(this).apply { text = label; textSize = 16f; setTextColor(MUTED); maxLines = 1 }
-        val value = TextView(this).apply {
-            gravity = Gravity.CENTER
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
-            maxLines = 1
-            setAutoSizeTextTypeUniformWithConfiguration(14, most, 2, TypedValue.COMPLEX_UNIT_SP)
-        }
-        box.addView(name, LinearLayout.LayoutParams(-1, -2))
-        box.addView(value, LinearLayout.LayoutParams(-1, 0, 1f))
+        val value = Readout(context, most)
+        addView(name, LinearLayout.LayoutParams(-1, dp(if (phone()) 20 else 24)))
+        section(value, 1f)
         tiles[key] = Tile(name, value)
-        return box
+    }
+
+    private fun TextView.update(label: CharSequence, tint: Int = currentTextColor) {
+        if (!android.text.TextUtils.equals(text, label)) text = label
+        if (currentTextColor != tint) setTextColor(tint)
     }
 
     private fun showValues() {
-        showTrip()
-        if (tiles.isEmpty()) return
         val s = snapshot
+        when (session.board) {
+            Board.IDLE -> return
+            Board.TEST -> return showTest(s)
+            Board.TRIP -> return showTrip()
+            Board.BATTERY -> {
+                set(T_SPREAD, s?.spreadMv?.let { "%.0f mV".fmt(abs(it)) }, BLUE)
+                for ((key, pid) in listOf(T_CELL_MAX to Pid.CELL_MAX, T_CELL_MIN to Pid.CELL_MIN)) {
+                    set(key, s?.get(pid)?.let { "%.3f V".fmt(it) })
+                    val title = if (pid == Pid.CELL_MAX) "High" else "Low"
+                    tiles[key]?.name?.update(title + (s?.cellNumber(pid)?.let { " · #$it" } ?: ""))
+                }
+                return showModules(s)
+            }
+            else -> Unit
+        }
         val kw = s?.powerKw
-        val turning = abs(s?.get(Pid.MOTOR_RPM) ?: 0.0) > 5      // a parked motor can read -1
-        set(T_POWER, kw?.let { when {
-            abs(it) < 0.05 -> unit("0.0", "kW")
-            it > 0 -> unit("%.1f".fmt(it), "kW out")
-            else -> unit("−%.1f".fmt(-it), if (turning) "kW regen" else "kW charging")
-        } }, if ((kw ?: 0.0) < -0.05) GREEN else Color.WHITE)
+        val rpm = s?.get(Pid.MOTOR_RPM)
+        val caption = when {
+            kw == null || abs(kw) < 0.05 -> "POWER"
+            kw > 0 -> "↗  POWER OUT"
+            rpm == null -> "↙  POWER IN"
+            abs(rpm) > 5 -> "↙  REGEN"
+            else -> "↙  CHARGING"
+        }
+        val incoming = kw != null && kw <= -0.05
+        tiles[T_POWER]?.name?.update(caption, if (incoming) GREEN else BLUE)
+        set(T_POWER, kw?.let { if (abs(it) < 0.05) "0.0" else "%.1f".fmt(it).replace('-', '−') },
+            if (incoming) GREEN else Color.WHITE, " kW")
         powerBar?.value = kw
+        if (session.board == Board.DRIVE) set(T_RPM, rpm?.let { "%,.0f".fmt(it) }, units = " rpm")
+        else set(T_RPM, rpm?.let { "%,.0f rpm".fmt(it) })
+        if (session.board == Board.DRIVE) {
+            set(T_TORQUE, s?.get(Pid.TORQUE)?.let { "%.0f".fmt(it) })
+            set(T_MOTOR_TEMP, s?.get(Pid.MOTOR_TEMP)?.let { "%.0f °C".fmt(it) })
+            val level = s?.get(Pid.REGEN)?.toInt()
+            val label = level?.let { listOf("Low", "Medium", "High")[it] }
+            set(T_REGEN, label)
+            regenLine?.update(if (level == null) "Regen  --" else "▪ ".repeat(level + 1) + " $label regen")
+            set(T_ODO, s?.get(Pid.ODOMETER)?.let { "%,.0f km".fmt(it) })
+            return
+        }
         val soc = s?.dashSoc
-        set(T_SOC, soc?.let { unit((if (it.compared) "" else "~") + it.percent, "%") })
-        tiles[T_SOC]?.name?.text = T_SOC + (if (phone()) "" else " · as on the dash, estimated") +
-            (soc?.let { " · raw %.1f %%".fmt(it.raw) } ?: "")
+        set(T_SOC, soc?.let { (if (it.compared) "" else "~") + it.percent }, units = " %")
+        tiles[T_SOC]?.name?.update("BATTERY  ·  EST." + (soc?.let { "        Raw %.1f %%".fmt(it.raw) } ?: ""))
         socBar?.value = soc?.percent?.toDouble()
-        set(T_RPM, s?.get(Pid.MOTOR_RPM)?.let { "%,.0f rpm".fmt(it) })
         set(T_AMP, s?.get(Pid.CURRENT)?.let { "%.1f A".fmt(it) })
         set(T_VOLT, s?.get(Pid.PACK_V)?.let { "%.1f V".fmt(it) })
         set(T_TEMP, s?.temps?.let { (lo, hi) -> "%.1f–%.1f °C".fmt(lo, hi) })
         set(T_SPREAD, s?.spreadMv?.let { "%.0f mV".fmt(abs(it)) })
         set(T_SOH, s?.get(Pid.SOH)?.let { "%.1f %%".fmt(it) })
         set(T_AUX, s?.get(Pid.AUX_12V)?.let { "%.0f V".fmt(it) })
-        for ((key, pid) in listOf(T_CELL_MAX to Pid.CELL_MAX, T_CELL_MIN to Pid.CELL_MIN)) {
-            set(key, s?.get(pid)?.let { "%.3f V".fmt(it) })
-            tiles[key]?.name?.text = key + (s?.cellNumber(pid)?.let { " · cell #$it" } ?: "")
-        }
-        set(T_TORQUE, s?.get(Pid.TORQUE)?.let { "%.0f".fmt(it) })
-        set(T_MOTOR_TEMP, s?.get(Pid.MOTOR_TEMP)?.let { "%.0f °C".fmt(it) })
-        set(T_REGEN, s?.get(Pid.REGEN)?.let { listOf("Low", "Medium", "High")[it.toInt()] })
-        set(T_ODO, s?.get(Pid.ODOMETER)?.let { "%,.0f km".fmt(it) })
-        showTest(s)
-        for ((i, v) in moduleViews.withIndex()) {
-            val m = s?.module(i)
-            v.text = "Module ${i + 1}  " + (m?.let {
-                "%.3f / %.3f V\n%.1f / %.1f °C".fmt(it.v1, it.v2, it.t1, it.t2) } ?: "--")
-            v.setTextColor(if (m == null) MUTED else Color.WHITE)
-        }
     }
 
-    /** "42.5" large, its unit smaller and grey. */
-    private fun unit(number: String, unit: String) = SpannableString("$number $unit").apply {
-        setSpan(RelativeSizeSpan(0.45f), number.length, length, 0)
-        setSpan(ForegroundColorSpan(MUTED), number.length, length, 0)
-    }
-
-    private fun set(key: String, text: CharSequence?, color: Int = Color.WHITE) {
-        val t = tiles[key] ?: return
-        t.value.text = text ?: "--"
-        t.value.setTextColor(if (text == null) MUTED else color)
+    private fun set(key: String, text: String?, color: Int = Color.WHITE, units: String = "") {
+        tiles[key]?.value?.show(text ?: "--", if (text == null) MUTED else color, if (text == null) "" else units)
     }
 
     private fun LinearLayout.line(t: String, color: Int = Color.WHITE, size: Float = 16f) =
@@ -783,34 +902,50 @@ class MainActivity : Activity() {
         val s = scan
         val rows = s?.rows().orEmpty()
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        top.addView(button("Scan codes") { startScan() }.apply { isEnabled = !busy && !updater.busy })
-        val roomy = resources.configuration.screenWidthDp >= 1000
-        val text = LinearLayout(this).apply {
-            orientation = if (roomy) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), 0, dp(6), 0)
+        val scanButton = button("Scan codes") { startScan() }.apply { isEnabled = !busy && !updater.busy }
+        if (s == null) {
+            val intro = column().apply {
+                line("DIAGNOSTICS", BLUE)
+                line("Scan vehicle", Color.WHITE, if (phone()) 36f else 46f)
+                line(INTRO, MUTED, 17f)
+                scanStep = line(scanNote, AMBER)
+                addView(scanButton)
+            }
+            val systems = column()
+            for ((id, label) in listOf("7E5" to "Battery management", "7E3" to "Motor controller",
+                "7E4" to "Charger & DC/DC", "7DF" to "Standard OBD")) {
+                systems.rule()
+                systems.line("$id      $label", BLUE, 18f).setPadding(0, dp(14), 0, dp(14))
+            }
+            val start = split(intro, systems)
+            return ScrollView(this).apply { isFillViewport = true; addView(start) }
         }
-        if (s != null) summary(text, s)
-        scanStep = text.line(if (s == null && scanNote.isEmpty()) INTRO else scanNote, MUTED, 14f)
-            .apply { if (roomy && s != null) setPadding(dp(12), dp(4), 0, dp(4)) }
+        val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val text = column()
+        summary(text, s)
         top.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
-        if (s != null && roomy) top.addView(actions(s))
-        col.addView(top, LinearLayout.LayoutParams(-1, -2))
-        if (s != null && s.answered && s.unread.isNotEmpty())
+        top.addView(scanButton)
+        scanStep = TextView(this).apply { this.text = scanNote; textSize = 14f; setTextColor(MUTED) }
+        if (roomy()) {
+            scanStep?.setPadding(dp(20), 0, 0, 0)
+            top.addView(scanStep, LinearLayout.LayoutParams(0, -2, 1.6f))
+        }
+        col.addView(top)
+        if (!roomy()) col.addView(scanStep)
+        if (s.answered && s.unread.isNotEmpty())
             col.line("Could not read: " + s.unread.joinToString(", ") { it.name } +
                 " · so nothing can be said about these systems", AMBER)
-        if (rows.isNotEmpty())
-            col.addView(cells(listOf("No.", "Code", "ECU", "Description", "Exist", "Mileage"), Color.WHITE, 15f)
+        if (rows.isNotEmpty() && !phone() && !details)
+            col.addView(cells(listOf("No.", "Code", "ECU", "Description", "Exist", "Mileage"), MUTED, 15f)
                 .apply { setBackgroundColor(PANEL) }, LinearLayout.LayoutParams(-1, -2))
 
         cleared?.let { (asked, r) -> showCleared(inner, asked, r) }
         showRows(inner, rows)
         val end = inner.childCount
-        if (s != null && details) showDetails(inner, s, rows)
+        if (details) showDetails(inner, s, rows)
         val scroll = ScrollView(this).apply { addView(inner) }
         col.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        if (s != null && !roomy) col.addView(actions(s), LinearLayout.LayoutParams(-1, -2))
+        col.addView(actions(s), LinearLayout.LayoutParams(-1, -2))
 
         val jump = toDetails
         val y = scrollY
@@ -826,21 +961,37 @@ class MainActivity : Activity() {
         return col
     }
 
+    private fun split(first: View, second: View) = LinearLayout(this).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        if (roomy()) {
+            addView(first, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(36) })
+            addView(second, LinearLayout.LayoutParams(0, -2, 1f))
+        } else {
+            orientation = LinearLayout.VERTICAL
+            addView(first, LinearLayout.LayoutParams(-1, -2))
+            addView(second, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(20) })
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")     // holding is the point: a tap must not clear
     private fun confirmView(col: LinearLayout, t: Target) {
-        col.line(if (t.all) "Clear all codes" else "Clear this code", Color.WHITE, 24f)
+        val codes = column()
+        val controls = column()
+        col.addView(split(codes, controls))
+        codes.line(if (t.all) "CLEAR ALL CODES" else "CLEAR THIS CODE", AMBER, 18f)
         for ((r, c) in t.codes) {
-            col.line(row(r, c), AMBER, 18f)
-            DtcInfo.meaning(r.ecu, c.code)?.let { col.line(it, MUTED) }
+            codes.line(row(r, c), Color.WHITE, if (t.all) 18f else 22f)
+            DtcInfo.meaning(r.ecu, c.code)?.let { codes.line(it, MUTED) }
         }
-        if (t.all) col.line("This erases every code in " + t.ecus.joinToString(", ") { it.name } +
+        if (t.all) codes.line("This erases every code in " + t.ecus.joinToString(", ") { it.name } +
             ", including codes not tested yet", AMBER)
-        col.line("Clearing is not a repair. If the fault is still there, the code comes back.\n" +
+        controls.line("Clearing is not a repair. If the fault is still there, the code comes back.\n" +
             "It can erase data a workshop needs and cannot be undone. Photograph the codes first.")
         val hold = button(HOLD) {}.apply { isEnabled = false; minHeight = dp(52) }
         val fire = Runnable { if (hold.isAttachedToWindow) startClear(t) }
         fun release() { hold.removeCallbacks(fire); hold.text = HOLD }
         hold.setOnTouchListener { v, e ->
+            if (!v.isEnabled) return@setOnTouchListener false
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     v.parent.requestDisallowInterceptTouchEvent(true)
@@ -853,24 +1004,24 @@ class MainActivity : Activity() {
             }
             true
         }
-        col.addView(CheckBox(this).apply {
+        controls.addView(CheckBox(this).apply {
             text = "The car is parked, gear P"; textSize = 20f; setTextColor(Color.WHITE); minHeight = dp(52)
             setOnCheckedChangeListener { _, on -> release(); hold.isEnabled = on }
         }, LinearLayout.LayoutParams(-2, -2))
         val row = LinearLayout(this)
-        row.addView(hold, LinearLayout.LayoutParams(-2, -2))
-        row.addView(button("Cancel") { target = null; build() }, LinearLayout.LayoutParams(-2, -2))
-        col.addView(row)
+        row.addView(button("Cancel") { target = null; build() })
+        row.addView(hold, LinearLayout.LayoutParams(0, -2, 1f))
+        controls.addView(row)
     }
 
     private fun showCleared(col: LinearLayout, t: Target, r: ClearReport) {
-        col.line("Result of clearing", Color.WHITE, 22f)
+        col.line("Clear result", BLUE, 18f)
         for ((reply, c) in t.codes) {
             val (text, color) = when (r.fate(reply.ecu, c)) {
                 Fate.GONE -> "gone" to GREEN
                 Fate.STILL -> "still there" to AMBER
                 Fate.UNKNOWN -> "result unknown" to AMBER
-                Fate.NOT_SENT -> "not cleared" to MUTED
+                Fate.NOT_SENT -> "not sent" to AMBER
             }
             col.line("${c.code}   $text · ${reply.name}", color, 18f)
         }
@@ -900,7 +1051,7 @@ class MainActivity : Activity() {
         col.line((if (found.isEmpty()) "No fault codes in the systems that answered"
             else "Recent: $recent · History: ${found.size - recent}") +
             (if (s.untested > 0) " · not tested yet: ${s.untested}" else ""),
-            if (s.problems > 0) AMBER else Color.WHITE, 20f)
+            Color.WHITE, if (phone()) 17f else 20f)
     }
 
     /** One table line. A narrow screen has no room for the mileage, which is never known so far. */
@@ -908,12 +1059,12 @@ class MainActivity : Activity() {
         gravity = Gravity.CENTER_VERTICAL
         val roomy = resources.configuration.screenWidthDp >= 700
         val widths = if (roomy) listOf(44, 108, 68, 0, 96, 84) else listOf(30, 86, 52, 0, 76)
-        for ((w, t) in widths.zip(texts)) addView(TextView(context).apply {
-            text = t
+        for ((idx, entry) in widths.zip(texts).withIndex()) addView(TextView(context).apply {
+            text = entry.second
             textSize = if (roomy) size else size - 3
-            setTextColor(color)
+            setTextColor(if (idx == 3 && color != MUTED) Color.WHITE else color)
             setPadding(dp(4), dp(2), dp(4), dp(2))
-        }, if (w == 0) LinearLayout.LayoutParams(0, -2, 1f) else LinearLayout.LayoutParams(dp(w), -2))
+        }, if (entry.first == 0) LinearLayout.LayoutParams(0, -2, 1f) else LinearLayout.LayoutParams(dp(entry.first), -2))
     }
 
     private fun showRows(col: LinearLayout, rows: List<DtcRow>) {
@@ -929,8 +1080,15 @@ class MainActivity : Activity() {
                 else -> MUTED
             }
             val text = DtcInfo.meaning(r.reply.ecu, c.code) ?: "No checked meaning yet, ask a workshop"
-            val line = cells(listOf("${r.no}", c.code, r.ecu, text, c.exist.text, "–"), color, 17f)
-            line.minimumHeight = dp(38)
+            val line = if (phone()) column().apply {
+                val heading = LinearLayout(context)
+                val code = heading.line("${r.no}   ${c.code}     ${r.ecu}", color, 16f)
+                code.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                heading.line("Exists: ${c.exist.text}", color, 14f)
+                addView(heading)
+                line(text, Color.WHITE, 14f)
+            } else cells(listOf("${r.no}", c.code, r.ecu, text, c.exist.text, "–"), color, 16f)
+            line.minimumHeight = dp(if (phone()) 52 else 32)
             if (c === picked?.dtc) line.setBackgroundColor(PICKED)
             line.setOnClickListener { pick(r) }
             col.addView(line, LinearLayout.LayoutParams(-1, -2))
@@ -959,43 +1117,41 @@ class MainActivity : Activity() {
         val all = s.clearable.flatMap { r -> r.codes.filter { it.isProblem }.map { r to it } }
         if (s.problems > 0) {
             val p = picked?.takeIf { it.dtc.isProblem && it.dtc.bytes != null }
-            bar.addView(button("Stored data") { p?.let { startFreeze(it.reply, it.dtc) } }
+            bar.addView(button(if (phone()) "Stored" else "Stored data") { p?.let { startFreeze(it.reply, it.dtc) } }
                 .apply { isEnabled = p != null && !busy && !updater.busy })
-            bar.addView(button("Clear this code") { p?.let { ask(Target(listOf(it.reply to it.dtc), false)) } }
+            bar.addView(button(if (phone()) "Clear one" else "Clear this code") { p?.let { ask(Target(listOf(it.reply to it.dtc), false)) } }
                 .apply { isEnabled = p != null && !busy && s.clearable.any { it === p.reply } })
-            bar.addView(button("Clear all codes") { ask(Target(all, true)) }.apply { isEnabled = all.isNotEmpty() && !busy })
+            bar.addView(button(if (phone()) "Clear all" else "Clear all codes") { ask(Target(all, true)) }.apply { isEnabled = all.isNotEmpty() && !busy })
         }
         bar.addView(button(if (details) "Hide details" else "Details") {
             details = !details
             if (details) toDetails = true
             build()
         })
-        if (!phone()) return bar
-        val views = List(bar.childCount) { bar.getChildAt(it) }
-        bar.removeAllViews()
-        bar.orientation = LinearLayout.VERTICAL
-        for (two in views.chunked(2)) bar.addView(LinearLayout(this).apply {
-            for (v in two) addView(v, LinearLayout.LayoutParams(0, -2, 1f))
-        })
+        if (!roomy()) for (i in 0 until bar.childCount)
+            bar.getChildAt(i).layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         return bar
     }
 
     private fun showDetails(col: LinearLayout, s: DtcScan, rows: List<DtcRow>) {
-        col.line("Details", Color.WHITE, 20f)
+        val guide = column()
+        val systems = column()
+        col.addView(split(guide, systems))
+        guide.line("Scan details", Color.WHITE, 22f)
         if (s.problems > 0) {
-            col.line("Recent: found now or recently, have it checked · does not say how serious it is", MUTED)
-            col.line("History: found in the past, not recently · does not mean it was repaired", MUTED)
-            col.line("Exist = is the fault there now? Yes: the latest test failed · No: the latest test passed · " +
+            guide.line("Recent: found now or recently, have it checked · does not say how serious it is", MUTED)
+            guide.line("History: found in the past, not recently · does not mean it was repaired", MUTED)
+            guide.line("Exist = is the fault there now? Yes: the latest test failed · No: the latest test passed · " +
                 "Unknown: not tested since the car was started", MUTED)
-            col.line("Mileage: the scan does not give the mileage of a code. The car may keep it in the stored data, " +
+            guide.line("Mileage: the scan does not give the mileage of a code. The car may keep it in the stored data, " +
                 "whose layout is not known yet", MUTED)
-            col.line(DtcInfo.SOURCE, MUTED)
+            guide.line(DtcInfo.SOURCE, MUTED)
         }
-        if (s.untested > 0) col.line("Not tested yet: not a fault", MUTED)
-        if (rows.isNotEmpty()) col.line("Status bytes: " +
+        if (s.untested > 0) guide.line("Not tested yet: not a fault", MUTED)
+        if (rows.isNotEmpty()) guide.line("Status bytes: " +
             rows.joinToString(" · ") { r -> "${r.no} = " + (r.dtc.status?.let { "%02X".fmt(it) } ?: "none") }, MUTED)
-        col.line("Systems asked", Color.WHITE, 18f)
-        for (r in s.replies) col.line("${r.name} (${r.ecu}): ${outcome(r)}", MUTED)
+        systems.line("Systems queried", BLUE, 18f)
+        for (r in s.replies) systems.line("${r.name} (${r.ecu}): ${outcome(r)}", MUTED)
         col.line("Raw replies", Color.WHITE, 18f)
         for (r in s.replies)
             col.line("${r.ecu} ${r.request} -> ${r.raw}", MUTED, 13f).typeface = Typeface.MONOSPACE
@@ -1015,7 +1171,7 @@ class MainActivity : Activity() {
                 Answer.INCOMPLETE -> "incomplete reply"
                 Answer.TOO_LONG -> "longer than the ELM327 can hold"
                 Answer.NONE -> "the car does not answer this kind of request"
-            }, AMBER)
+            }, if (f.answer == Answer.OK) BLUE else AMBER)
             val bytes = if (f.answer == Answer.OK) f.data.joinToString(" ") { "%02X".fmt(it) } else f.raw
             col.line("${f.request} -> $bytes", MUTED, 13f).typeface = Typeface.MONOSPACE
         }
@@ -1036,6 +1192,27 @@ class MainActivity : Activity() {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun line(t: String, color: Int = Color.WHITE, size: Float = 16f) = col.line(t, color, size)
 
+        line("Bluetooth SPP", Color.WHITE, 24f)
+        val bt = adapter
+        if (!hasPermission()) {
+            line("The app is not allowed to use Bluetooth yet", RED)
+            col.addView(button("Allow Bluetooth") {
+                requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 1)
+            }, LinearLayout.LayoutParams(-2, -2))
+        } else if (bt != null && bt.isEnabled) {
+            line("Choose the ELM327 from the paired devices (it accepts one connection at a time, so close other OBD apps)", MUTED)
+            val chosen = chosenDevice(bt)?.address
+            val paired = ObdSession.paired(bt)
+            if (paired.isEmpty()) line("No paired devices · pair the ELM327 in the system settings (the PIN is often 1234)", RED)
+            for (d in paired) {
+                val mark = if (d.address == chosen) "✓ " else ""
+                col.addView(button(mark + (d.name ?: "unnamed")) {
+                    prefs.edit().putString("device", d.address).apply()
+                    setReading(true)
+                }, LinearLayout.LayoutParams(-2, -2))
+            }
+        }
+        col.rule()
         val m = resources.displayMetrics
         val c = resources.configuration
         line("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}")
@@ -1056,33 +1233,40 @@ class MainActivity : Activity() {
             setOnCheckedChangeListener { _, on -> checkIn.enabled = on; if (on) checkIn.runIfDue() }
         }, LinearLayout.LayoutParams(-2, -2))
 
-        val bt = adapter
-        if (!hasPermission()) {
-            line("The app is not allowed to use Bluetooth yet", RED)
-            col.addView(button("Allow Bluetooth") {
-                requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 1)
-            }, LinearLayout.LayoutParams(-2, -2))
-        } else if (bt != null && bt.isEnabled) {
-            line("Choose the ELM327 from the paired devices (it accepts one connection at a time, so close other OBD apps)", MUTED)
-            val chosen = chosenDevice(bt)?.address
-            val paired = ObdSession.paired(bt)
-            if (paired.isEmpty()) line("No paired devices · pair the ELM327 in the system settings (the PIN is often 1234)", RED)
-            for (d in paired) {
-                val mark = if (d.address == chosen) "✓ " else ""
-                col.addView(button(mark + (d.name ?: "unnamed")) {
-                    prefs.edit().putString("device", d.address).apply()
-                    setReading(true)
-                }, LinearLayout.LayoutParams(-2, -2))
-            }
-        }
-        line("Latest commands (newest first)", MUTED)
-        logView = line(logLines.reversed().joinToString("\n"), MUTED, 13f).apply { typeface = Typeface.MONOSPACE }
-        return ScrollView(this).apply { addView(col) }
+        val log = column()
+        log.line("Latest commands  ·  newest first", Color.WHITE, 20f)
+        logView = log.line(logLines.reversed().joinToString("\n"), BLUE, 14f).apply { typeface = Typeface.MONOSPACE }
+        val body = split(col, log).apply { gravity = Gravity.TOP }
+        return ScrollView(this).apply { addView(body) }
     }
 
     private fun button(label: String, onClick: () -> Unit) = Button(this).apply {
-        text = label; textSize = 16f; isAllCaps = false
-        minHeight = dp(46); minimumHeight = dp(46)      // Android draws it about 8 dp smaller
+        text = label
+        textSize = if (phone()) 14f else 16f
+        isAllCaps = false
+        minWidth = dp(56)
+        minimumWidth = dp(56)
+        minHeight = dp(46)
+        minimumHeight = dp(46)
+        val primary = label == "Record CSV" || label == "Scan codes" || label.startsWith("✓ ")
+        val fill = when {
+            primary -> BLUE
+            label == HOLD -> RED
+            else -> PANEL
+        }
+        val foreground = when {
+            fill != PANEL -> NIGHT
+            label.startsWith("Clear all") -> AMBER
+            else -> Color.WHITE
+        }
+        val states = arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf())
+        setTextColor(android.content.res.ColorStateList(states, intArrayOf(MUTED, foreground)))
+        val shape = panel().apply {
+            setColor(android.content.res.ColorStateList(states, intArrayOf(PANEL, fill)))
+        }
+        background = android.graphics.drawable.InsetDrawable(android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(PICKED), shape, null), dp(3))
+        setPadding(dp(if (phone()) 6 else 16), 0, dp(if (phone()) 6 else 16), 0)
         setOnClickListener { onClick() }
     }
 
@@ -1105,15 +1289,16 @@ class MainActivity : Activity() {
         const val T_SOH = "Battery health (SOH)"
         const val T_AUX = "12 V battery"
         /** The small tiles of the main board, with names short enough for seven in a row. */
-        val SMALL = listOf(T_RPM to "Motor speed", T_AMP to "Current (+ out)", T_VOLT to "Pack voltage",
-            T_TEMP to "Battery temp.", T_SPREAD to "Cell spread", T_SOH to "SOH", T_AUX to "12 V battery")
+        val SMALL = listOf(T_RPM to "Motor speed", T_TEMP to "Battery temp", T_AMP to "Current (+ out)",
+            T_VOLT to "Pack voltage", T_SPREAD to "Cell spread", T_SOH to "Health", T_AUX to "Auxiliary")
         const val T_CELL_MAX = "Highest cell"
         const val T_CELL_MIN = "Lowest cell"
         const val T_TORQUE = "Torque (raw)"
         const val T_MOTOR_TEMP = "Motor temperature"
         const val T_REGEN = "Regen level"
         const val T_ODO = "Odometer"
-        val DRIVE_TILES = listOf(T_POWER, T_RPM, T_TORQUE, T_MOTOR_TEMP, T_REGEN, T_ODO)
+        val DRIVE_TILES = listOf(T_MOTOR_TEMP to "Motor temp", T_TORQUE to "Torque · raw",
+            T_ODO to "Odometer", T_REGEN to "Regen level")
         const val T_DCDC_V = "DC-DC output"
         const val T_DCDC_A = "DC-DC current"
         const val T_DCDC_W = "DC-DC power"
@@ -1123,19 +1308,12 @@ class MainActivity : Activity() {
         const val T_LOAD = "DC-DC load · temperature"
         const val T_FLAGS = "DC-DC fault flags"
         const val T_INSULATION = "HV insulation"
-        val TEST_TILES = listOf(T_DCDC_V, T_IMCU_V, T_OBD_V, T_DCDC_A, T_DCDC_W, T_DROP, T_LOAD, T_FLAGS, T_INSULATION)
+        val TEST_TILES = listOf(T_DCDC_A to "DC/DC current", T_DCDC_W to "Power", T_DROP to "DC/DC − IMCU",
+            T_LOAD to "Load / temp", T_FLAGS to "Fault flags", T_INSULATION to "HV insulation")
         val CSV = listOf(Pid.DCDC_V, Pid.IMCU_12V, Pid.OBD_12V, Pid.DCDC_A, Pid.DCDC_W, Pid.DCDC_LOAD,
             Pid.DCDC_TEMP, Pid.DCDC_FLAGS, Pid.INSULATION)
         const val LOW_V = 9.0
-        val BOARDS = listOf(Board.MAIN to "Main", Board.BATTERY to "Battery", Board.DRIVE to "Drive",
-            Board.TRIP to "Consumption",
-            Board.TEST to "12 V test")
-        val PANEL = Color.rgb(0x18, 0x1B, 0x20)
-        val LINE = Color.rgb(0x3A, 0x3F, 0x47)
-        val PICKED = Color.rgb(0x2A, 0x3B, 0x55)
-        val MUTED = Color.rgb(0x9A, 0xA3, 0xAE)
-        val GREEN = Color.rgb(0x6F, 0xDC, 0x5A)
-        val AMBER = Color.rgb(0xFF, 0xC1, 0x45)
-        val RED = Color.rgb(0xFF, 0x6B, 0x5E)
+        val BOARDS = listOf(Board.MAIN to "Overview", Board.BATTERY to "Battery", Board.DRIVE to "Drive",
+            Board.TRIP to "Energy", Board.TEST to "12 V")
     }
 }

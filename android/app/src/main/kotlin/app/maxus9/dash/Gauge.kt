@@ -34,6 +34,20 @@ class Gauge(context: Context, private val marks: List<Int>, private val up: Int,
 
     override fun onDraw(c: Canvas) {
         val bottom = BAR * dp
+        if (marks.first() == 0) {
+            val step = width / 50f
+            val charge = (value ?: 0.0).coerceIn(0.0, 100.0) / 2
+            for (i in 0 until 50) {
+                val x = i * step
+                val size = step * 0.8f
+                paint.color = TRACK
+                c.drawRoundRect(x, 0f, x + size, bottom, dp, dp, paint)
+                paint.color = up
+                if (charge > i) c.drawRoundRect(x, 0f, x + size * (charge-i).coerceAtMost(1.0).toFloat(),
+                    bottom, dp, dp, paint)
+            }
+            return
+        }
         paint.color = TRACK
         c.drawRoundRect(0f, 0f, width.toFloat(), bottom, 5 * dp, 5 * dp, paint)
         val zero = x(0.0)
@@ -58,8 +72,8 @@ class Gauge(context: Context, private val marks: List<Int>, private val up: Int,
     }
 
     private companion object {
-        const val BAR = 18f
-        val TRACK = Color.rgb(0x2A, 0x2E, 0x35)
-        val TEXT = Color.rgb(0x9A, 0xA3, 0xAE)
+        const val BAR = 14f
+        val TRACK = Palette.LINE
+        val TEXT = Palette.MUTED
     }
 }

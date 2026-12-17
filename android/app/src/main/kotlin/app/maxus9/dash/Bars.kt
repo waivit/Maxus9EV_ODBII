@@ -13,7 +13,7 @@ import kotlin.math.floor
 /** The consumption chart: always [slots] places wide, filled from the left. */
 class Bars(context: Context, private val slots: Int) : View(context) {
     /** [value] null = no bar, only [text]. */
-    class Bar(val label: String, val text: String, val value: Double?)
+    data class Bar(val label: String, val text: String, val value: Double?)
 
     private val dp = resources.displayMetrics.density
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -23,7 +23,12 @@ class Bars(context: Context, private val slots: Int) : View(context) {
 
     private fun sp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
 
-    fun show(bars: List<Bar>, average: Double?) { this.bars = bars; this.average = average; invalidate() }
+    fun show(bars: List<Bar>, average: Double?) {
+        if (this.bars == bars && this.average == average) return
+        this.bars = bars
+        this.average = average
+        invalidate()
+    }
 
     private fun text(c: Canvas, t: String, x: Float, y: Float, color: Int, size: Float, align: Paint.Align, bold: Boolean = false) {
         paint.color = color; paint.textSize = size; paint.textAlign = align; paint.isFakeBoldText = bold
@@ -46,7 +51,7 @@ class Bars(context: Context, private val slots: Int) : View(context) {
         while (v <= hi) {
             paint.color = if (v == 0.0) AXIS else GRID
             c.drawRect(left, y(v) - dp / 2, width.toFloat(), y(v) + dp / 2, paint)
-            text(c, "%d".format(v.toInt()).replace('-', '−'), left - 6 * dp, y(v) + small * 0.35f, TEXT, small, Paint.Align.RIGHT)
+            text(c, v.toInt().toString().replace('-', '−'), left - 6 * dp, y(v) + small * 0.35f, TEXT, small, Paint.Align.RIGHT)
             v += 10
         }
         val step = (width - left) / slots
@@ -54,8 +59,8 @@ class Bars(context: Context, private val slots: Int) : View(context) {
             val x = left + step * (i + 0.5f)
             val value = b.value
             if (value != null) {
-                paint.color = if (value < 0) DOWN else UP
-                c.drawRect(x - step * 0.32f, minOf(y(0.0), y(value)), x + step * 0.32f, maxOf(y(0.0), y(value)), paint)
+                paint.color = if (value < 0) DOWN else if (i == bars.lastIndex) Color.WHITE else UP
+                c.drawRoundRect(x - step * 0.26f, minOf(y(0.0), y(value)), x + step * 0.26f, maxOf(y(0.0), y(value)), 4 * dp, 4 * dp, paint)
             }
             val under = value != null && value < 0
             text(c, b.text, x, if (under) y(value!!) + big * 1.05f else y(value ?: 0.0) - 5 * dp,
@@ -63,17 +68,17 @@ class Bars(context: Context, private val slots: Int) : View(context) {
             text(c, b.label, x, height - small * 0.4f, TEXT, small, Paint.Align.CENTER)
         }
         average?.let {
-            paint.color = Color.WHITE; paint.strokeWidth = 1.5f * dp; paint.pathEffect = dashes
+            paint.color = Palette.AMBER; paint.strokeWidth = 1.5f * dp; paint.pathEffect = dashes
             c.drawLine(left, y(it), width.toFloat(), y(it), paint)
             paint.pathEffect = null
         }
     }
 
     private companion object {
-        val UP = Color.rgb(0xD9, 0x9A, 0x2B)
-        val DOWN = Color.rgb(0x6F, 0xDC, 0x5A)
+        val UP = Palette.BLUE
+        val DOWN = Palette.GREEN
         val AXIS = Color.rgb(0x8A, 0x93, 0x9E)
-        val GRID = Color.rgb(0x2A, 0x2E, 0x35)
-        val TEXT = Color.rgb(0x9A, 0xA3, 0xAE)
+        val GRID = Palette.LINE
+        val TEXT = Palette.MUTED
     }
 }

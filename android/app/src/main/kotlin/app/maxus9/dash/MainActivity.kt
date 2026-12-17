@@ -53,6 +53,8 @@ import app.maxus9.dash.core.Group
 import app.maxus9.dash.core.Module
 import app.maxus9.dash.core.Pid
 import app.maxus9.dash.core.Snapshot
+import app.maxus9.dash.core.Trip
+import app.maxus9.dash.core.TurnsPerKm
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -76,6 +78,10 @@ class MainActivity : Activity() {
     private var updateLine: TextView? = null
     private var updateShown = Update.IDLE
     private val tiles = LinkedHashMap<String, Tile>()
+    private lateinit var scale: TurnsPerKm
+    private lateinit var trip: Trip            // starts with the app, see [onCreate]
+    private var tripLine: TextView? = null
+    private var tripBars: Bars? = null
     private var powerBar: Gauge? = null
     private var socBar: Gauge? = null
     private val moduleViews = mutableListOf<TextView>()
@@ -130,6 +136,10 @@ class MainActivity : Activity() {
         super.onCreate(state)
         reading = prefs.getBoolean("reading", true)
         board = prefs.getInt("board", 0).coerceIn(BOARDS.indices)
+        scale = TurnsPerKm(prefs.getFloat("learnedKm", 0f).toDouble(), prefs.getFloat("learnedTurns", 0f).toDouble()) { km, turns ->
+            prefs.edit().putFloat("learnedKm", km.toFloat()).putFloat("learnedTurns", turns.toFloat()).apply()
+        }
+        trip = Trip(scale)
         session = ObdSession(::onPhase, ::onSnapshot, ::onScanStep, ::onScanDone, ::onClearDone, ::onFreezeDone) { line ->
             runOnUiThread { addLog(line) }
         }
@@ -223,7 +233,7 @@ class MainActivity : Activity() {
         Phase.CAR_SILENT -> setStatus("ELM327 connected, but the car is silent · switch the car to READY", AMBER)
     }.also { if (p == Phase.WAITING) { snapshot = null; showValues() } }
 
-    private fun onSnapshot(s: Snapshot) { snapshot = s; record(s); showValues() }
+    private fun onSnapshot(s: Snapshot) { snapshot = s; trip.add(s); record(s); showValues() }
 
     // ---------------------------- app update ----------------------------
 
@@ -474,6 +484,8 @@ class MainActivity : Activity() {
         logView = null
         scanStep = null
         updateLine = null
+        tripLine = null
+        tripBars = null
         powerBar = null
         socBar = null
         tiles.clear()
@@ -493,7 +505,7 @@ class MainActivity : Activity() {
         if (phone()) root.addView(status, LinearLayout.LayoutParams(-1, -2))
         else bar.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
         for ((p, label) in listOf(Page.LIVE to "Live", Page.DIAG to "Diag",
-            Page.INFO to if (updater.state == Update.AVAILABLE) "Connection · update" else "Connection"))
+            Page.INFO to if (updater.state != Update.AVAILABLE) "Connection" else if (phone()) "Update" else "Connection · update"))
             bar.addView(button(label) { page = p; target = null; build() }.apply { isEnabled = p != page })
         // Kept apart from the page buttons, so it is not hit by mistake.
         bar.addView(button(if (reading) "Stop" else "Read") { setReading(!reading) }.apply { isEnabled = !busy },
@@ -516,6 +528,7 @@ class MainActivity : Activity() {
         val body = when (BOARDS[board].first) {
             Board.BATTERY -> batteryView()
             Board.DRIVE -> grid(DRIVE_TILES)
+            Board.TRIP -> tripView()
             Board.TEST -> testView()
             else -> mainView()
         }
@@ -523,10 +536,10 @@ class MainActivity : Activity() {
         val tabs = LinearLayout(this).apply { gravity = Gravity.CENTER }
         for ((i, b) in BOARDS.withIndex()) tabs.addView(TextView(this).apply {
             text = (if (i == board) "●  " else "○  ") + b.second
-            textSize = 16f
+            textSize = if (phone()) 13f else 16f
             gravity = Gravity.CENTER
             minHeight = dp(34)
-            setPadding(dp(18), 0, dp(18), 0)
+            (if (phone()) dp(5) else dp(18)).let { setPadding(it, 0, it, 0) }
             setTextColor(if (i == board) Color.WHITE else MUTED)
             setOnClickListener { showBoard(i) }
         })
@@ -597,6 +610,41 @@ class MainActivity : Activity() {
             col.addView(line, LinearLayout.LayoutParams(-1, 0, 1f))
         }
         return col
+    }
+
+    private fun tripView(): View {
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        tripLine = TextView(this).apply { textSize = if (phone()) 16f else 20f; setTextColor(Color.WHITE) }
+        top.addView(tripLine, LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(button("Reset trip") { trip = Trip(scale); showValues() })
+        col.addView(top, LinearLayout.LayoutParams(-1, -2))
+        tripBars = Bars(this, Trip.SHOWN).also { col.addView(it, LinearLayout.LayoutParams(-1, 0, 1f)) }
+        col.line("kWh/100 km per ${Trip.SLICE_MIN} minutes · estimated from motor turns and the odometer · " +
+            "counts only while this app is on the screen", MUTED, 13f)
+        return col
+    }
+
+    private fun showTrip() {
+        val chart = tripBars ?: return
+        val all = trip.total
+        val average = trip.per100(all)
+        tripLine?.text = listOfNotNull(
+            average?.let { "This trip: %.1f kWh/100 km".fmt(it) } ?: "This trip",
+            trip.km(all)?.let { "%.1f km".fmt(it) }
+                ?: "learning distance: ${scale.learnedKm.toInt()} of ${TurnsPerKm.NEEDED_KM} km",
+            "%.1f kWh".fmt(all.kwh).replace('-', '−'),
+            "${all.millis / 60_000} min").joinToString(" · ")
+        val slices = trip.recent()
+        chart.show(slices.map { s ->
+            val v = trip.per100(s)
+            val from = s.index * Trip.SLICE_MIN
+            Bars.Bar(if (s === slices.last()) "now" else "$from–${from + Trip.SLICE_MIN}", when {
+                s.millis == 0L -> "–"
+                v != null -> "%.0f".fmt(v).replace('-', '−')
+                else -> (if (trip.km(s) == null) "" else "P ") + "%.1f kWh".fmt(s.kwh).replace('-', '−')
+            }, v)
+        }, average)
     }
 
     /** Live check of the 12 V findings: docs/findings/18-ccu-dcdc-and-other-ecus.md. */
@@ -671,6 +719,7 @@ class MainActivity : Activity() {
     }
 
     private fun showValues() {
+        showTrip()
         if (tiles.isEmpty()) return
         val s = snapshot
         val kw = s?.powerKw
@@ -1079,6 +1128,7 @@ class MainActivity : Activity() {
             Pid.DCDC_TEMP, Pid.DCDC_FLAGS, Pid.INSULATION)
         const val LOW_V = 9.0
         val BOARDS = listOf(Board.MAIN to "Main", Board.BATTERY to "Battery", Board.DRIVE to "Drive",
+            Board.TRIP to "Consumption",
             Board.TEST to "12 V test")
         val PANEL = Color.rgb(0x18, 0x1B, 0x20)
         val LINE = Color.rgb(0x3A, 0x3F, 0x47)

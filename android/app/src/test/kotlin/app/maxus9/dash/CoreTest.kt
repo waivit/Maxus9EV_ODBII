@@ -115,15 +115,16 @@ class CoreTest {
             assertTrue(r.link.sent.all(SafetyGate::allowed))
             return r.link.sent.filter { it.startsWith("22") }.map { it.drop(3).replace(" ", "") }.toSet() to r.live.snapshot()
         }
+        val trip = setOf("B043", "B042", "B402", "E101")      // counted on every board
         val (bat, s) = dids(Board.BATTERY, 4)
-        assertEquals(Module.DIDS.toSet() + setOf("B058", "B059"), bat)
+        assertEquals(Module.DIDS.toSet() + setOf("B058", "B059") + trip, bat)
         assertEquals(0x67, s.cellNumber(Pid.CELL_MAX)); assertEquals(0x25, s.cellNumber(Pid.CELL_MIN))
         assertTrue(Module.DIDS.indices.all { s.module(it) != null })
         val (drive, d) = dids(Board.DRIVE, 3)
         assertEquals(setOf("B043", "B042", "B402", "B401", "B480", "B405", "E101"), drive)
         assertEquals(1.0, d[Pid.REGEN]!!, 0.0); assertEquals(48.0, d[Pid.MOTOR_TEMP]!!, 0.0)
         assertEquals(68360.0, d[Pid.ODOMETER]!!, 0.0)
-        assertEquals(setOf("B042"), dids(Board.IDLE, 3).first)
+        assertEquals(trip, dids(Board.IDLE, 3).first); assertEquals(trip, dids(Board.TRIP, 3).first)
     }
 
     @Test fun moduleDecoding() {
@@ -465,6 +466,73 @@ class CoreTest {
         assertEquals(setOf("IMCU", "BMS"), rows.filter { it.dtc.code == "U1563-16" }.map { it.ecu }.toSet())
         // The buttons act on the reply and code of the line itself.
         assertTrue(rows.all { r -> r.reply.codes.any { it === r.dtc } })
+    }
+
+    // ---- trip ----
+    /** Feeds one sample per second. [turnsPerKm] is what the pretend car really does. */
+    private class Road(val scale: TurnsPerKm, val turnsPerKm: Double = 4500.0, start: Double = 1000.4) {
+        val trip = Trip(scale)
+        var now = 0L; var odo = start
+        fun drive(seconds: Int, kw: Double, rpm: Double, readOdo: Boolean = true) = repeat(seconds) {
+            trip.add(now, kw, rpm); now += 1000
+            odo += rpm / 60 / turnsPerKm
+            if (readOdo && it % 3 == 0) scale.odometer(Math.floor(odo))
+        }
+    }
+
+    @Test fun distanceIsLearnedFromTheOdometer() {
+        val saved = mutableListOf<Double>()
+        val r = Road(TurnsPerKm { km, _ -> saved += km })
+        r.drive(300, 15.0, 4500.0)                       // 60 km/h, 5 km: one end is missing
+        assertNull(r.trip.per100(r.trip.total))
+        r.drive(120, 15.0, 4500.0)
+        assertTrue(saved.size >= 5)
+        assertEquals(4500.0, r.scale.value!!, 4500 * 0.02)
+        assertEquals(7.0, r.trip.km(r.trip.total)!!, 0.15)
+        assertEquals("the first bar is worked out afterwards", 25.0, r.trip.per100(r.trip.recent()[0])!!, 0.6)
+    }
+
+    @Test fun aGapTeachesNothing() {
+        val r = Road(TurnsPerKm())
+        repeat(8) { r.drive(50, 15.0, 4500.0); r.now += 60_000; r.odo += 1 }
+        assertEquals(0.0, r.scale.learnedKm, 0.0)
+        val jump = TurnsPerKm()
+        for (km in 1..20) { jump.turned(100.0); jump.odometer(km.toDouble()) }
+        assertEquals("100 turns cannot be a km", 0.0, jump.learnedKm, 0.0)
+    }
+
+    @Test fun tripCountsDrivingOnly() {
+        val r = Road(TurnsPerKm(50.0, 225_000.0))
+        assertEquals(1, r.trip.recent().size); assertNull(r.trip.per100(r.trip.total))
+        r.drive(301, 12.0, 4500.0)                       // 5 km on 1 kWh
+        assertEquals(20.0, r.trip.per100(r.trip.recent()[0])!!, 0.1)
+        r.drive(300, 1.0, -1.0)                          // parked with the A/C on
+        val parked = r.trip.recent()[1]
+        assertNull(r.trip.per100(parked)); assertEquals(1.0 / 12, parked.kwh, 0.01)
+        val before = r.trip.total.kwh
+        r.drive(300, -7.0, 0.0)                          // charging is not counted
+        assertEquals(before, r.trip.total.kwh, 0.001)
+        r.drive(300, -10.0, 4500.0)                      // regen downhill is
+        assertTrue(r.trip.per100(r.trip.recent()[3])!! < -10)
+        r.now += 600_000; r.drive(60, 12.0, 4500.0)      // another app for 10 minutes
+        val bars = r.trip.recent()
+        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6), bars.map { it.index }); assertEquals(0L, bars[5].millis)
+        r.drive(1200, 12.0, 4500.0)
+        assertEquals(Trip.SHOWN, r.trip.recent().size); assertEquals(3, r.trip.recent()[0].index)
+    }
+
+    @Test fun tripTakesEachReadingOnce() {
+        val r = Rig(DemoLink()); r.elm.init()
+        val trip = Trip(TurnsPerKm(50.0, 225_000.0))
+        repeat(20) { r.live.cycle(Board.TRIP); r.now += 500; repeat(3) { trip.add(r.live.snapshot()) } }
+        assertTrue(trip.total.millis in 9_000L..15_000L); assertTrue(trip.total.turns > 0)
+    }
+
+    @Test fun cellsAreReadAgainWithinSeconds() {
+        val r = Rig(DemoLink()); r.elm.init()
+        repeat(40) { r.live.cycle(Board.BATTERY); r.now += 1000 }
+        val reads = r.link.sent.count { it == "22 B0 01" }
+        assertTrue("$reads", reads in 7..10)
     }
 
     /** Raw value and dash side by side at the car: 2026-07-17, 2026-08-14, 2026-12-16. */

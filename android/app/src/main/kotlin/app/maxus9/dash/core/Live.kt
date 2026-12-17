@@ -64,8 +64,8 @@ class Module(val v1: Double, val v2: Double, val t1: Double, val t2: Double) {
     }
 }
 
-/** What the screen shows, so only that is read. [IDLE] just proves the link is alive. */
-enum class Board { MAIN, BATTERY, DRIVE, TEST, IDLE }
+/** What the screen shows. Besides that only the values of the trip are read. [IDLE] shows no values. */
+enum class Board { MAIN, BATTERY, DRIVE, TRIP, TEST, IDLE }
 
 /** Lowest and highest of every 12 V reading, with clock times. Thread-safe. */
 class Extremes(private val wall: () -> Long = System::currentTimeMillis) {
@@ -99,6 +99,8 @@ class Snapshot(
 ) {
     private fun fresh(p: Pid, maxAge: Long) = values[p]?.takeIf { clock() - it.at <= maxAge }
 
+    fun readAt(p: Pid): Long? = values[p]?.at
+
     operator fun get(p: Pid): Double? = fresh(p, if (p in FAST) FAST_AGE else SLOW_AGE)?.value
 
     fun cellNumber(p: Pid): Int? = fresh(p, SLOW_AGE)?.extra
@@ -114,8 +116,8 @@ class Snapshot(
         return if (kotlin.math.abs(x.at - y.at) <= PAIR_GAP) x.value to y.value else null
     }
 
-    /** + = the pack is supplying power, - = charging / regen. */
     val dashSoc get() = this[Pid.SOC]?.let(::DashSoc)
+    /** + = the pack is supplying power, - = charging / regen. */
     val powerKw get() = pair(Pid.PACK_V, Pid.CURRENT)?.let { it.first * it.second / 1000 }
     val spreadMv get() = pair(Pid.CELL_MAX, Pid.CELL_MIN)
         ?.let { (it.first - it.second) * 1000 }?.takeIf { it >= -0.5 }
@@ -148,29 +150,45 @@ class LiveReader(
     private val values = HashMap<Pid, Reading>()
     private val modules = HashMap<Int, Pair<Module, Long>>()
     private var turn = 0
-    private var nextModule = 0
+    private val asked = HashMap<Any, Long>()
+
+    /** True at most once per [every] ms. */
+    private fun due(what: Any, every: Long): Boolean {
+        val t = clock()
+        if (asked[what]?.let { t - it < every } == true) return false
+        asked[what] = t
+        return true
+    }
 
     /** Returns how many values were read. 0 = the car answers nothing. */
     fun cycle(board: Board = Board.MAIN): Int {
         val slow = SLOW[board]?.let { it[turn++ % it.size] }.orEmpty()
         // One header switch per ECU per cycle: all BMS reads, then the IMCU.
-        val plan = (slow + ALWAYS.getValue(board)).sortedByDescending { it.ecu }
+        val trip = if (board != Board.TEST || due("trip", TEST_TRIP_MS)) TRIP else emptyList()
+        // Read last: it is compared with the motor turns counted so far.
+        val odometer = if (due(Pid.ODOMETER, ODOMETER_MS)) listOf(Pid.ODOMETER) else emptyList()
+        val plan = (slow + ALWAYS[board].orEmpty() + trip + odometer).sortedByDescending { it.ecu }
         var ok = 0
         var ecu = ""
+        fun read(p: Pid) {
+            val d = elm.read22(p.ecu, p.did) ?: return
+            store(p, p.decode(d) ?: return, d.getOrNull(p.bytes))
+            ok++
+        }
         for (p in plan) {
             // Often, because a short 12 V dip is what the test board is for, and
             // this one works while the car is silent.
             if (board == Board.TEST && p.ecu != ecu) readSupply()
             ecu = p.ecu
-            val d = elm.read22(p.ecu, p.did) ?: continue
-            store(p, p.decode(d) ?: continue, d.getOrNull(p.bytes))
-            ok++
+            read(p)
         }
         if (board == Board.TEST) readSupply()
-        if (board == Board.BATTERY) repeat(MODULES_PER_CYCLE) {
-            val i = nextModule++ % Module.DIDS.size
-            elm.read22("7E5", Module.DIDS[i])?.let(Module::decode)?.let { modules[i] = it to clock(); ok++ }
-        }
+        // Cells change slowly: a few per cycle, each again after some seconds. -1 = highest and lowest.
+        if (board == Board.BATTERY) (-1 until Module.DIDS.size).sortedBy { asked[it] ?: Long.MIN_VALUE }
+            .take(CELLS_PER_CYCLE).filter { due(it, CELLS_MS) }.forEach { i ->
+                if (i < 0) { read(Pid.CELL_MAX); read(Pid.CELL_MIN) }
+                else elm.read22("7E5", Module.DIDS[i])?.let(Module::decode)?.let { modules[i] = it to clock(); ok++ }
+            }
         return ok
     }
 
@@ -184,14 +202,16 @@ class LiveReader(
     fun snapshot() = Snapshot(HashMap(values), HashMap(modules), clock)
 
     companion object {
-        private const val MODULES_PER_CYCLE = 3
+        private const val CELLS_PER_CYCLE = 4
+        private const val CELLS_MS = 4_000L         // about 5 s with the time of a cycle
+        private const val ODOMETER_MS = 3_000L      // often enough to see when a km is full
+        private const val TEST_TRIP_MS = 2_000L     // the 12 V values come first there
+        /** Needed on every board, so the trip has no holes. */
+        private val TRIP = listOf(Pid.CURRENT, Pid.PACK_V, Pid.MOTOR_RPM)
         private val ALWAYS = mapOf(
-            Board.MAIN to listOf(Pid.CURRENT, Pid.PACK_V, Pid.MOTOR_RPM),
-            Board.BATTERY to listOf(Pid.CELL_MAX, Pid.CELL_MIN),
-            Board.DRIVE to listOf(Pid.CURRENT, Pid.PACK_V, Pid.MOTOR_RPM, Pid.TORQUE),
+            Board.DRIVE to listOf(Pid.TORQUE),
             // Volts last on the CCU, then the IMCU: the two that are compared.
             Board.TEST to listOf(Pid.DCDC_A, Pid.DCDC_W, Pid.DCDC_V, Pid.IMCU_12V),
-            Board.IDLE to listOf(Pid.PACK_V),
         )
         val SLOW = mapOf(
             Board.MAIN to listOf(
@@ -201,7 +221,7 @@ class LiveReader(
                 listOf(Pid.SOH),
             ),
             Board.TEST to listOf(listOf(Pid.DCDC_LOAD, Pid.DCDC_TEMP), listOf(Pid.DCDC_FLAGS), listOf(Pid.INSULATION)),
-            Board.DRIVE to listOf(listOf(Pid.REGEN), listOf(Pid.MOTOR_TEMP), listOf(Pid.ODOMETER)),
+            Board.DRIVE to listOf(listOf(Pid.REGEN), listOf(Pid.MOTOR_TEMP)),
         )
     }
 }

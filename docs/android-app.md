@@ -16,6 +16,7 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | – | Compact Diag, large power and SOC on Main (0.6.2) | desk: unit tests pass, APK builds. Never seen on the box yet |
 | – | App update from inside the app (0.4.0) | desk: rules unit tested, APK builds. Installing never tried on a device |
 | – | 12 V test board, code meanings, stored records (0.6.0) | desk: unit tests pass, APK builds. Car pending (H12–H15) |
+| – | Consumption per 5 minutes (0.7.0) | desk: unit tests pass, APK builds. Needs a drive and a comparison with the dash |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
 
 Versions 0.1.0 and 0.2.0 send **read requests only**. From 0.3.0 the app can also
@@ -42,6 +43,7 @@ not a proven cause.
 | Main | power and SOC large, each with a bar; motor speed, current, pack voltage, battery temperature, cell spread, SOH, 12 V |
 | Battery | highest and lowest cell with their cell numbers, spread, and the 12 modules |
 | Drive | power, motor speed, torque, motor temperature, regen level, odometer |
+| Consumption | kWh/100 km per 5 minutes, see below |
 | 12 V test | see below |
 
 On Main the power bar goes right for power out and left, in green, for regen or
@@ -53,7 +55,23 @@ SOC, `1.033 × raw + 2.0`, rounded, fitted to four readings on one car (note 08)
 raw value is in the title of the tile. A `~` marks raw values below 45 or above 76,
 which were never compared with a dash.
 
-Only the values of the board on the screen are read. The module values use the MG
+**Consumption (from 0.7.0)** shows up to 8 bars of 5 minutes and the totals since the
+app was opened. Closing the app or **Reset trip** starts a new trip. Nothing about a
+trip is stored.
+- Energy is pack voltage × current over time. It includes heating and A/C, and regen
+  is subtracted. Power into a standing car is charging and is not counted.
+- The odometer (`E101`) counts whole km, too coarse for 5 minutes. Distance comes from
+  the motor turns (`B402`). The app learns how many turns make a km by watching the
+  odometer move on, needs 5 such km once, and keeps only that scale. Until then it
+  says "learning distance", and the bars so far are worked out afterwards.
+- A slice with less than 0.3 km shows `P` and its kWh. The chart ends at −30 and 60:
+  a bar beyond that is cut off, its number is not.
+- Readings more than 5 s apart are left out. So nothing is counted during a code scan
+  or while another app is on the screen.
+
+Besides the board on the screen, the app reads only what the trip needs: voltage,
+current and motor speed every round (about every 2 s on the 12 V board) and the
+odometer every 3 s. Cells and modules are read again after about 5 s. The module values use the MG
 formulas, are **not confirmed on this car** (H7) and the screen says so. The car
 gives two voltages per module, not one per cell. Torque follows driving, but its
 unit is unknown, so the raw number is shown.
@@ -73,7 +91,7 @@ except the OBD one is **unconfirmed on this car** (H13–H15).
 **Stop / Read** stops or starts reading (the button was called Start before 0.6.3). Stopping closes the Bluetooth link,
 so another app can use the ELM327, and lets the screen sleep. The choice is kept
 the next time the app opens. Codes cannot be scanned or cleared while stopped.
-On the Diag and connection pages the app only checks the link every 5 seconds.
+On the Diag and connection pages the app reads only the trip values, every 2 seconds.
 
 The app reads only while it is on the screen. Leaving it closes the Bluetooth
 link. A value that is too old turns into `--`. **Connection**

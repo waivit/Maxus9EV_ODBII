@@ -120,6 +120,10 @@ day so that devices in use can be counted. No ID, no VIN and no car data is sent
 count can be switched off on the Connection page. As with any website, GitHub sees the
 IP address.
 
+## Support
+If this project helped you, you can [sponsor it on GitHub](https://github.com/sponsors/waivit).
+It pays for adapters, boards and test time. A star or a report from your own car helps too.
+
 ## Credits
 - [Open Vehicle Monitoring System](https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3):
   its MG module was the starting point for many identifiers

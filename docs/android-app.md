@@ -19,6 +19,7 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | – | Consumption per 5 minutes (0.7.0) | driven 2026-12-17: close to the car's own figure, judged by eye |
 | – | New look (0.8.0), fewer requests and steady module bars (0.8.2) | 0.8.0: Overview seen on the box 2026-12-17. 0.8.2: desk only |
 | – | Car profiles, renamed EV Dash (0.9.0) | desk: same commands and screens as 0.8.2 in a replay. Not in the car yet |
+| – | BLE adapters (0.10.0) | desk: pretend radio only. Needs a real BLE adapter (H16) |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
 
 Versions 0.1.0 and 0.2.0 send **read requests only**. From 0.3.0 the app can also
@@ -33,6 +34,18 @@ cut it into pieces. See the exception below.
 3. Open the app and allow Bluetooth. It picks the paired device whose name
    looks like an OBD adapter. Otherwise choose it under **Link**.
 4. Set the car to READY.
+
+**BLE adapters (from 0.10.0).** An adapter that cannot be paired in the system settings is
+probably BLE only: **Link → Find BLE adapters**, then tap it. If it can do both, pair it as
+in step 2.
+- The search runs for 10 seconds and only when the button is pressed. Android 12 and later
+  ask for "nearby devices". Android 11 and older call it location, and it must be switched
+  on. The app never reads the position.
+- A BLE adapter is never used before it was tapped. Its name alone is not enough.
+- If the app says it does not know the adapter, the Link page lists its services. Nothing
+  was sent to it. See [note 19](findings/19-ble-adapters.md).
+- **The app cannot keep others off the adapter.** Anyone with an OBD app may be able to
+  connect while yours is closed. Unplug the adapter when you leave the car.
 
 Close other OBD apps first (Settings → Apps → **Force stop**). Car Scanner was
 used before the app on 2026-12-16, when the link kept dropping. It is a suspect,

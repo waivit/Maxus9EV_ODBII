@@ -14,7 +14,6 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -100,6 +99,8 @@ class MainActivity : Activity() {
     private lateinit var car: CarProfile       // the chosen one
     private var carLine: TextView? = null
     private lateinit var session: ObdSession
+    private val finder by lazy { BleFinder(HINTS, ::fillBle) }
+    private var bleList: LinearLayout? = null
     private lateinit var updater: Updater
     private lateinit var status: TextView
     private var updateLine: TextView? = null
@@ -194,7 +195,7 @@ class MainActivity : Activity() {
         car = cars.firstOrNull { it.id == prefs.getString("car", FIRST_CAR) } ?: cars.first { it.id == FIRST_CAR }
         board = prefs.getInt("board", 0).coerceIn(boards.indices)
         newTrip()
-        session = ObdSession(::onPhase, ::onSnapshot, ::onScanStep, ::onScanDone, ::onClearDone, ::onFreezeDone) { line ->
+        session = ObdSession(applicationContext, ::onPhase, ::onSnapshot, ::onScanStep, ::onScanDone, ::onClearDone, ::onFreezeDone) { line ->
             runOnUiThread { addLog(line) }
         }
         updater = Updater(applicationContext, ::addLog, ::onUpdate)
@@ -248,6 +249,7 @@ class MainActivity : Activity() {
     override fun onStop() {
         window.decorView.removeCallbacks(ticker)
         cancelLogRefresh()
+        finder.stop()
         session.stop()
         unregisterReceiver(btState)
         stopRecording()
@@ -259,7 +261,11 @@ class MainActivity : Activity() {
 
     override fun onConfigurationChanged(c: Configuration) { super.onConfigurationChanged(c); build() }
 
-    override fun onRequestPermissionsResult(code: Int, p: Array<out String>, r: IntArray) { connect(); build() }
+    override fun onRequestPermissionsResult(code: Int, p: Array<out String>, r: IntArray) {
+        if (code == ASK_FIND) { if (mayFind()) findBle() else finder.refused(); return }
+        connect()
+        build()
+    }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
@@ -299,13 +305,57 @@ class MainActivity : Activity() {
         build()
     }
 
-    /** The saved adapter, else the only paired device that looks like one. */
+    /**
+     * The saved adapter, else the only paired device that looks like one. A BLE adapter is
+     * only ever used after the user picked it: no pairing stands between it and a stranger's.
+     */
     @SuppressLint("MissingPermission")
-    private fun chosenDevice(bt: BluetoothAdapter): BluetoothDevice? {
-        val paired = ObdSession.paired(bt)
+    private fun chosenDevice(bt: BluetoothAdapter): Dongle? {
         val saved = prefs.getString("device", null)
-        return paired.firstOrNull { it.address == saved }
+        if (saved != null && prefs.getBoolean("deviceBle", false)) return Dongle(bt.getRemoteDevice(saved), true)
+        val paired = ObdSession.paired(bt)
+        val d = paired.firstOrNull { it.address == saved }
             ?: paired.filter { d -> HINTS.any { (d.name ?: "").uppercase(Locale.ROOT).contains(it) } }.singleOrNull()
+        return d?.let { Dongle(it, false) }
+    }
+
+    private fun choose(address: String, name: String, ble: Boolean) {
+        finder.stop()
+        prefs.edit().putString("device", address).putString("deviceName", name).putBoolean("deviceBle", ble).apply()
+        setReading(true)
+    }
+
+    // ---------------------------- BLE adapters ----------------------------
+
+    /** Android 12 asks for "nearby devices", older versions call the same thing location. */
+    private val findPermission = if (Build.VERSION.SDK_INT >= 31) Manifest.permission.BLUETOOTH_SCAN else Manifest.permission.ACCESS_FINE_LOCATION
+    private fun mayFind() = checkSelfPermission(findPermission) == PackageManager.PERMISSION_GRANTED
+
+    private fun findBle() {
+        val bt = adapter ?: return
+        if (mayFind()) finder.start(bt)
+        else requestPermissions(if (Build.VERSION.SDK_INT >= 31) arrayOf(findPermission)
+            else arrayOf(findPermission, Manifest.permission.ACCESS_COARSE_LOCATION), ASK_FIND)
+    }
+
+    /** Only this part of the page is drawn again while the search runs, so the page does not jump. */
+    private fun fillBle() {
+        val list = bleList ?: return
+        list.removeAllViews()
+        val chosen = if (prefs.getBoolean("deviceBle", false)) prefs.getString("device", null) else null
+        if (chosen != null) {
+            val name = prefs.getString("deviceName", null) ?: "unnamed"
+            list.addView(button("✓ $name") { choose(chosen, name, true) }, LinearLayout.LayoutParams(-2, -2))
+            list.line("Anyone nearby may be able to connect to a BLE adapter · unplug it when you leave the car", AMBER)
+        }
+        list.addView(button(if (finder.looking) "Looking…" else "Find BLE adapters") { findBle() }
+            .apply { isEnabled = !finder.looking && !busy }, LinearLayout.LayoutParams(-2, -2))
+        for (f in finder.found.filter { it.address != chosen }.take(12))
+            list.addView(button("${f.name} · ${BleFinder.strength(f.rssi)} signal") { choose(f.address, f.name, true) },
+                LinearLayout.LayoutParams(-2, -2))
+        if (finder.note.isNotEmpty()) list.line(finder.note, AMBER)
+        if (session.unknownServices.isNotEmpty()) list.line("This BLE device has none of the services the app knows. " +
+            "It has: " + session.unknownServices.joinToString(" "), RED)
     }
 
     private fun onPhase(p: Phase, seconds: Int) = when (p) {
@@ -313,9 +363,11 @@ class MainActivity : Activity() {
         Phase.CONNECTING -> setStatus("Connecting to the ELM327…", AMBER)
         Phase.WAITING -> setStatus("Cannot connect · trying again in $seconds s", RED)
         Phase.CAR_SILENT -> setStatus("ELM327 connected, but the car is silent · switch the car to READY", AMBER)
+        Phase.UNKNOWN_ADAPTER -> setStatus("The app does not know this BLE adapter · open Link", RED)
+        Phase.NOT_ELM -> setStatus("This BLE device does not answer like an ELM327 · open Link", RED)
         Phase.OTHER_CAR -> setStatus("This is not a ${car.name} · choose the car in Link", RED)
         Phase.UNSURE -> setStatus("Reading, but the car did not say its model · values may be wrong", AMBER)
-    }.also { carLine?.update(carText()) }.also { if (p == Phase.WAITING) { snapshot = null; showValues() } }
+    }.also { if (p == Phase.UNKNOWN_ADAPTER) fillBle() }.also { carLine?.update(carText()) }.also { if (p == Phase.WAITING) { snapshot = null; showValues() } }
 
     private fun onSnapshot(s: Snapshot) { snapshot = s; trip.add(s); record(s); showValues() }
 
@@ -589,6 +641,8 @@ class MainActivity : Activity() {
         scanStep = null
         updateLine = null
         carLine = null
+        bleList = null
+        if (page != Page.INFO) finder.stop()
         regenLine = null
         tripBars = null
         powerBar = null
@@ -1391,7 +1445,7 @@ class MainActivity : Activity() {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun line(t: String, color: Int = Color.WHITE, size: Float = 16f) = col.line(t, color, size)
 
-        line("Bluetooth SPP", Color.WHITE, 24f)
+        line("Bluetooth adapters", Color.WHITE, 24f)
         val bt = adapter
         if (!hasPermission()) {
             line("The app is not allowed to use Bluetooth yet", RED)
@@ -1400,15 +1454,21 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(-2, -2))
         } else if (bt != null && bt.isEnabled) {
             line("Choose the ELM327 from the paired devices (it accepts one connection at a time, so close other OBD apps)", MUTED)
-            val chosen = chosenDevice(bt)?.address
+            val chosen = chosenDevice(bt)?.takeIf { !it.ble }?.device?.address
             val paired = ObdSession.paired(bt)
             if (paired.isEmpty()) line("No paired devices · pair the ELM327 in the system settings (the PIN is often 1234)", RED)
             for (d in paired) {
                 val mark = if (d.address == chosen) "✓ " else ""
                 col.addView(button(mark + (d.name ?: "unnamed")) {
-                    prefs.edit().putString("device", d.address).apply()
-                    setReading(true)
+                    choose(d.address, d.name ?: "unnamed", false)
                 }, LinearLayout.LayoutParams(-2, -2))
+            }
+            if (packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)) {
+                col.rule()
+                line("BLE adapters", Color.WHITE, 24f)
+                line("For adapters that cannot be paired above. If yours can do both, pair it above. Not tested with a real BLE adapter yet", MUTED)
+                bleList = column().also { col.addView(it) }
+                fillBle()
             }
         }
         col.rule()
@@ -1417,17 +1477,19 @@ class MainActivity : Activity() {
             chooseCar(c)
         }.apply { isEnabled = !busy && !updater.busy }, LinearLayout.LayoutParams(-2, -2))
         carLine = line(carText(), MUTED)
-        col.rule()
-        line("App ${packageManager.getPackageInfo(packageName, 0).versionName} · read-only, except for clearing codes you confirm yourself")
+        val log = column()
+        // Beside the adapters on the car screen, so the update button needs no scrolling.
+        if (!roomy()) log.rule()
+        log.line("App ${packageManager.getPackageInfo(packageName, 0).versionName} · read-only, except for clearing codes you confirm yourself")
 
-        updateLine = line(updateText(), if (updater.state == Update.AVAILABLE) AMBER else MUTED)
+        updateLine = log.line(updateText(), if (updater.state == Update.AVAILABLE) AMBER else MUTED)
         val found = updater.state == Update.AVAILABLE
-        col.addView(button(if (found) "Update to ${updater.release?.version}" else "Check for updates") {
+        log.addView(button(if (found) "Update to ${updater.release?.version}" else "Check for updates") {
             if (found) startUpdate() else updater.check()
         }.apply { isEnabled = !updater.busy && updater.state != Update.CHECKING && !busy },
             LinearLayout.LayoutParams(-2, -2))
 
-        col.addView(CheckBox(this).apply {
+        log.addView(CheckBox(this).apply {
             text = "Count this device once a day · anonymous: no ID and no car data is sent"
             textSize = 16f; setTextColor(MUTED); minHeight = dp(48)
             isChecked = checkIn.enabled
@@ -1436,10 +1498,9 @@ class MainActivity : Activity() {
 
         val m = resources.displayMetrics
         val c = resources.configuration
-        line("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}")
-        line("Screen ${m.widthPixels}×${m.heightPixels} px · ${c.screenWidthDp}×${c.screenHeightDp} dp")
-
-        val log = column()
+        log.line("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}")
+        log.line("Screen ${m.widthPixels}×${m.heightPixels} px · ${c.screenWidthDp}×${c.screenHeightDp} dp")
+        log.rule()
         log.line("Latest commands  ·  newest first", Color.WHITE, 20f)
         logView = log.line(logLines.reversed().joinToString("\n"), BLUE, 14f).apply { typeface = Typeface.MONOSPACE }
         val body = split(col, log).apply { gravity = Gravity.TOP }
@@ -1489,6 +1550,7 @@ class MainActivity : Activity() {
 
     private companion object {
         const val FIRST_CAR = "maxus9"
+        const val ASK_FIND = 2
         val HINTS = listOf("OBD", "ELM", "VLINK", "V-LINK")
         const val HOLD = "Hold for 2 seconds to clear"
         const val INTRO = "Trouble codes are read only when you press Scan · use it while parked · " +

@@ -14,7 +14,8 @@ app for the car screen, two ESP32 devices and a set of Python scripts.
 > it at your own risk. It does not replace a workshop.
 
 ## EV Dash, the Android app
-Runs on an Android box or phone and talks to a Bluetooth Classic ELM327. Written in
+Runs on an Android box or phone and talks to a Bluetooth ELM327. Classic adapters have
+been used in the car. BLE adapters are new and not tested with a real one yet. Written in
 Kotlin with no third-party libraries. Until 0.8.2 it was called MAXUS 9 Dash.
 
 - **One app, several cars:** everything about a car is in one data file, its

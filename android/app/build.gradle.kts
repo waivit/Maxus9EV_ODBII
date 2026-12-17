@@ -19,8 +19,8 @@ android {
         applicationId = "app.maxus9.dash"
         minSdk = 26
         targetSdk = 34
-        versionCode = 12
-        versionName = "0.7.0"
+        versionCode = 13
+        versionName = "0.8.0"
     }
     signingConfigs {
         if (signing.containsKey("storeFile")) create("release") {

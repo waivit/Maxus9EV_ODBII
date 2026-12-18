@@ -23,6 +23,7 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | – | Field kit, trial profile for the Aion V (0.11.0) | desk: pretend cars only (H17) |
 | – | Pages by use, 12 V details behind a button, fewer requests, new icon and dashboard look (0.12.0) | desk: pretend car only. Several values per request: test in Quick check (H18) |
 | – | Other car, found values on the screen, Watch (0.13.0) | desk: pretend cars only |
+| – | Standard OBD: field kit run D, Keep reading (0.14.0) | desk: pretend cars only (H19) |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
 
 Versions 0.1.0 and 0.2.0 send **read requests only**. From 0.3.0 the app can also

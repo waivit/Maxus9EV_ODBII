@@ -67,13 +67,18 @@ import app.maxus9.dash.core.Group
 import app.maxus9.dash.core.Identity
 import app.maxus9.dash.core.KitLog
 import app.maxus9.dash.core.Module
+import app.maxus9.dash.core.Obd
 import app.maxus9.dash.core.Pause
 import app.maxus9.dash.core.Pid
 import app.maxus9.dash.core.QuickCheck
 import app.maxus9.dash.core.Snapshot
 import app.maxus9.dash.core.Standstill
+import app.maxus9.dash.core.StdCheck
+import app.maxus9.dash.core.StdEcu
+import app.maxus9.dash.core.StdWatch
 import app.maxus9.dash.core.Trip
 import app.maxus9.dash.core.TurnsPerKm
+import app.maxus9.dash.core.Uds
 import app.maxus9.dash.core.Verdict
 import app.maxus9.dash.core.Watch
 import org.json.JSONArray
@@ -87,7 +92,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 class MainActivity : Activity() {
-    private enum class Page { LIVE, DIAG, INFO, KIT, DETAIL, FOUND, WATCH }
+    private enum class Page { LIVE, DIAG, INFO, KIT, DETAIL, FOUND, WATCH, OBD }
     /** What the user asked to clear. [all] = every code in each listed ECU. */
     private class Target(val codes: List<Pair<DtcReply, Dtc>>, val all: Boolean) {
         val ecus get() = codes.map { it.first }.distinctBy { it.ecu }
@@ -200,6 +205,10 @@ class MainActivity : Activity() {
     private val picks = mutableListOf<Found>()
     /** Hex, numbers and changes of each watched DID, refreshed by the ticker. */
     private val watchLines = mutableListOf<Triple<TextView, TextView, TextView>>()
+    /** What run D found, until another car is chosen. */
+    private var stdResult: List<StdEcu>? = null
+    /** Rows of [Page.OBD] by "reply pid", refreshed while it keeps reading. */
+    private val stdLines = HashMap<String, TextView>()
     private var snapshot: Snapshot? = null
     private var statusText = ""
     private var statusColor = MUTED
@@ -258,6 +267,7 @@ class MainActivity : Activity() {
         endDrive()
         endWatch()
         picks.clear()
+        stdResult = null
         kitNote = ""
         kitAdvice = ""
         recordNote = ""
@@ -315,6 +325,7 @@ class MainActivity : Activity() {
         else if (page == Page.KIT) { page = Page.INFO; build() }
         else if (page == Page.FOUND) { page = Page.KIT; build() }
         else if (page == Page.WATCH) { page = Page.FOUND; build() }
+        else if (page == Page.OBD) { page = Page.KIT; build() }
         else if (page != Page.LIVE && boards.isNotEmpty()) { page = Page.LIVE; build() } else @Suppress("DEPRECATION") super.onBackPressed()
     }
 
@@ -467,7 +478,7 @@ class MainActivity : Activity() {
 
     private fun abandonScan() {
         endDrive()
-        if (watching) { endWatch(); if (page == Page.WATCH) { page = Page.FOUND; build() } }
+        if (watching) { endWatch(); if (page == Page.WATCH) { page = Page.FOUND; build() } else if (page == Page.OBD) build() }
         if (kitRun != null) { onKitDone("The connection dropped · what was read so far is saved", AMBER); return }
         if (!busy && target == null) return
         target = null
@@ -771,7 +782,7 @@ class MainActivity : Activity() {
         if (!watching) return
         session.watch = null
         closeKit()
-        kitNote = "The watch is saved"
+        kitNote = "The readings are saved"
         kitColor = GREEN
         kitAdvice = "Share the file with what the dash showed"
     }
@@ -812,7 +823,7 @@ class MainActivity : Activity() {
 
     private fun watchView(): View {
         val col = column()
-        val w = session.watch
+        val w = session.watch as? Watch
         col.line("Watch · once a second", Color.WHITE, 24f)
         col.line("Recorded in ${kitFile?.name ?: "the file"} · it stops when you leave this page", MUTED)
         val note = EditText(this).apply {
@@ -840,9 +851,69 @@ class MainActivity : Activity() {
         return ScrollView(this).apply { addView(col) }
     }
 
+    /** Run D: which ECUs answer standard OBD, and every value each of them has, once. */
+    private fun stdCheck() = runKit("obd", { elm, _, out, step -> StdCheck(elm, out).run(step) }) { r ->
+        stdResult = r
+        val values = r.sumOf { it.values.size }
+        kitColor = if (values > 0) GREEN else AMBER
+        kitNote = if (r.isEmpty()) "No system answers standard OBD on this protocol"
+            else "${r.size} systems answer standard OBD · $values values read"
+        kitAdvice = if (r.isEmpty()) "Share the file. Run A to see whether the car uses another protocol"
+            else "Open the standard values and compare with the dash. Share the file"
+    }
+
+    private fun startStdWatch() {
+        val chosen = StdWatch.of(stdResult.orEmpty())
+        if (busy || driving || updater.busy || chosen.isEmpty()) return
+        if (!session.ready) { kitNote = "Cannot read: the ELM327 is not connected"; kitColor = RED; kitAdvice = ""; page = Page.KIT; build(); return }
+        openKit("obdwatch")
+        session.watch = StdWatch(chosen)
+        build()
+    }
+
+    /** "Speed  62 km/h  (3E)". A PID the app cannot read yet shows its bytes only. */
+    private fun stdRow(pid: Int, d: IntArray?, again: Boolean = false): String {
+        val name = Obd.KNOWN[pid]?.name ?: "PID %02X".format(pid)
+        val value = when {
+            d == null -> if (again) "no answer" else "–"
+            else -> Obd.text(pid, d) ?: "raw"
+        }
+        // The value may hold a "%" itself, so it is not part of the format.
+        return "%02X".format(pid) + "  $name  $value" + (d?.let { "  (${Obd.hex(it)})" } ?: "")
+    }
+
+    private fun obdView(): View {
+        val col = column()
+        val r = stdResult.orEmpty()
+        col.line("Standard OBD · ${car.name}", Color.WHITE, 24f)
+        col.line("Values with a meaning fixed by the OBD standard (SAE J1979), read once by D. " +
+            "Not compared with this car's dash yet", MUTED)
+        val std = session.watch as? StdWatch
+        if (std != null) col.addView(button("Stop reading") { endWatch(); build() }, LinearLayout.LayoutParams(-2, -2))
+        else if (StdWatch.of(r).isNotEmpty()) col.addView(button("Keep reading · every 2 s") { startStdWatch() }.apply {
+            isEnabled = !busy && !driving && !updater.busy
+        }, LinearLayout.LayoutParams(-2, -2))
+        if (std != null) col.line("Reading ${std.items.size} values again and again · recorded in ${kitFile?.name ?: "the file"}", GREEN)
+        if (r.isEmpty()) col.line("No system answered. Run D again with the car switched on", AMBER)
+        for (e in r) {
+            col.rule()
+            col.line(e.reply + (if (e.name.isEmpty()) "" else " · ${e.name}") + " · ${e.supported.count { !Obd.isMap(it) }} values listed", BLUE, 18f)
+            for (pid in e.supported.filterNot(Obd::isMap)) {
+                stdLines["${e.reply} $pid"] = col.line(stdRow(pid, e.values[pid]), if (pid in Obd.KNOWN) Color.WHITE else MUTED, 15f)
+                    .apply { typeface = Typeface.MONOSPACE }
+            }
+        }
+        showWatch()
+        return ScrollView(this).apply { addView(col) }
+    }
+
     /** Raw bytes and a few ways to read them. Which one is right is decided at the desk. */
     private fun showWatch() {
-        val items = session.watch?.items ?: return
+        (session.watch as? StdWatch)?.let { std ->
+            for (it in std.items) stdLines["${Uds.replyId(it.ecu)} ${it.pid}"]?.text = stdRow(it.pid, it.data, true)
+            return
+        }
+        val items = (session.watch as? Watch)?.items ?: return
         val now = android.os.SystemClock.elapsedRealtime()
         for ((i, lines) in watchLines.withIndex()) {
             val seen = items.getOrNull(i)?.seen ?: continue
@@ -908,6 +979,10 @@ class MainActivity : Activity() {
         }.apply { isEnabled = free }, small())
         left.line("C  Drive log · start it before you drive, stop it when parked", BLUE, 18f)
         left.addView(if (driving) button("Stop the drive log") { endDrive() } else button("Record a drive") { startDrive() }.apply { isEnabled = free }, small())
+
+        left.line("D  Standard OBD · the values every car with OBD knows, about a minute", BLUE, 18f)
+        left.addView(button("Standard OBD") { stdCheck() }.apply { isEnabled = free }, small())
+        if (stdResult != null) left.addView(button("Standard values ›") { page = Page.OBD; build() }, small())
 
         right.line("Files · also in ${Recorder.FOLDER}", Color.WHITE, 20f)
         if (list.isEmpty()) right.line("None yet", MUTED)
@@ -993,11 +1068,12 @@ class MainActivity : Activity() {
         kitLine = null
         bleList = null
         if (page != Page.INFO) finder.stop()
-        // Watch reads only while its page is on the screen.
-        if (page != Page.WATCH) endWatch()
+        // A watch reads only while its own page is on the screen.
+        if (!(page == Page.WATCH && session.watch is Watch) && !(page == Page.OBD && session.watch is StdWatch)) endWatch()
         // A car without values has no live pages.
         if ((page == Page.LIVE || page == Page.DETAIL) && boards.isEmpty()) page = Page.INFO
         watchLines.clear()
+        stdLines.clear()
         compactSplit = null
         motorDial = null
         cellSpread = null
@@ -1030,6 +1106,7 @@ class MainActivity : Activity() {
             Page.DETAIL -> "12 V details"
             Page.FOUND -> "Found values"
             Page.WATCH -> "Watch"
+            Page.OBD -> "Standard OBD"
         }
         bar.addView(TextView(this).apply {
             val name = car.name.replace(" ", "  ")
@@ -1058,6 +1135,7 @@ class MainActivity : Activity() {
             Page.DETAIL -> testView()
             Page.FOUND -> foundView()
             Page.WATCH -> watchView()
+            Page.OBD -> obdView()
         }
         root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f).apply { setMargins(inset, dp(4), inset, dp(4)) })
         root.rule()
@@ -1072,7 +1150,7 @@ class MainActivity : Activity() {
             Page.LIVE -> board
             Page.DETAIL -> 0                    // opened from the overview
             Page.DIAG -> boards.size
-            Page.INFO, Page.KIT, Page.FOUND, Page.WATCH -> boards.size + 1
+            Page.INFO, Page.KIT, Page.FOUND, Page.WATCH, Page.OBD -> boards.size + 1
         }
         val labels = boards.map { it.second } + listOf("Scan", if (updater.state == Update.AVAILABLE) "Update" else "Link")
         for ((i, label) in labels.withIndex()) {

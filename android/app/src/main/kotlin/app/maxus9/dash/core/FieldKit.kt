@@ -332,7 +332,14 @@ class Found(val ecu: String, val did: String, val bytes: Int, val hex: String) {
  * the dash while something changes. Only service 22, only found DIDs, never F0xx-FFxx.
  * The worker calls [round]; the screen reads [items].
  */
-class Watch(chosen: List<Found>) {
+/** Something the session reads instead of the live values, every [every] ms. */
+interface Watcher {
+    val every: Long
+    /** Asks once. Returns how many answered. */
+    fun round(elm: Elm327): Int
+}
+
+class Watch(chosen: List<Found>) : Watcher {
     init { require(chosen.size in 1..MAX && chosen.none { it.did.startsWith("F") }) { "watch 1 to $MAX found values" } }
 
     /** What the screen shows of one DID. Replaced as a whole, so the screen never sees half of it. */
@@ -343,9 +350,10 @@ class Watch(chosen: List<Found>) {
     }
 
     val items = chosen.map(::Item)
+    override val every = EVERY
 
     /** Asks each DID once. Returns how many answered. */
-    fun round(elm: Elm327): Int {
+    override fun round(elm: Elm327): Int {
         var answered = 0
         for (it in items) {
             val f = it.found

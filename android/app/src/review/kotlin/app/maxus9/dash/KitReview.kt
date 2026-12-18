@@ -117,6 +117,25 @@ class KitReview {
         save("14-watch")
         view("Stop watching").performClick()
         assertNull(session.watch); assertNull(session.kit); assertTrue(has("Found values ·"))
+
+        // Run D: an invented result with two systems, then reading again.
+        val std = listOf(
+            StdEcu("7E8", "VCU-TEST", listOf(0x01, 0x05, 0x06, 0x0D, 0x20, 0x42, 0x46, 0x5B), mapOf(
+                0x01 to intArrayOf(0, 7, 0x65, 0), 0x05 to intArrayOf(0x5A), 0x06 to intArrayOf(0x80), 0x0D to intArrayOf(0),
+                0x42 to intArrayOf(0x3A, 0x98), 0x46 to intArrayOf(0x41), 0x5B to intArrayOf(0xE6))),
+            StdEcu("7E9", "", listOf(0x0D, 0x1C), mapOf(0x0D to intArrayOf(0))))
+        field("stdResult").set(a, std)
+        val obd = Class.forName("app.maxus9.dash.MainActivity\$Page").enumConstants!!.first { (it as Enum<*>).name == "OBD" }
+        field("page").set(a, obd); call("build")
+        assertTrue(has("Control module voltage  15.000 V")); assertTrue(has("PID 06  raw  (80)")); assertTrue(has("Keep reading"))
+        save("15-obd")
+        val again = StdWatch(StdWatch.of(std))
+        for (it in again.items) it.data = std.first { e -> e.ask == it.ecu }.values[it.pid]
+        again.items.single { it.pid == 0x0D && it.ecu == "7E0" }.data = intArrayOf(0x3E)
+        session.watch = again; call("build")
+        assertTrue(has("Speed  62 km/h")); assertTrue(has("Stop reading"))
+        save("16-obd-reading")
+        view("Stop reading").performClick(); assertNull(session.watch)
         controller.destroy()
     }
 }

@@ -13,6 +13,7 @@ VIN-like text in a reply is masked.
 | **A Quick check** | adapter, protocol, names of the systems, every value of the profile and its uncertain addresses. From 0.12.0 also several values in one request (H18) | first, parked, READY |
 | **B Explore** | asks every system for every DID, likely ranges first, and notes which exist. Can be stopped and goes on from there next time | parked, for example while charging |
 | **C Drive log** | the live values, plus four uncertain or newly found addresses per round | start it before driving, stop it when parked |
+| **D Standard OBD** | which systems answer standard OBD (service `01`), their names, and every value each one lists, once (from 0.14.0) | car switched on, any car |
 
 **Other car (from 0.13.0).** For a model without a profile, choose **Other car** in Link. It
 has no live pages. A runs as usual and ends with "3 of 5": the car answers, the app has no
@@ -31,6 +32,18 @@ Only DIDs from the list can be watched, so there is no field to type one, and ne
 `FFxx`. The live pages stop reading meanwhile. Leaving the page stops the watch and closes its
 file. The ways of reading a number are guesses side by side: which one is right, if any, is
 found by comparing with the dash.
+
+## Standard OBD (from 0.14.0)
+D asks everyone (`7DF`) which standard PIDs exist (`01 00`, `01 20` …), then each system that
+answered on its own address for its name (`09 0A`, never `09 02`, the VIN) and each PID once.
+Under a minute, a few dozen requests. **Standard values** shows them by system: the PID, its
+name, the value with its unit and the raw bytes. A PID the app cannot read yet shows its bytes
+only. The formulas come from the standard, see [note 21](findings/21-standard-obd-pids.md);
+none is compared with a dash yet (H19).
+
+**Keep reading** asks up to 8 of the known values again every 2 seconds, about 240 requests a
+minute, into an `obdwatch` file. The live pages stop reading meanwhile; leaving the page
+stops it. Only CAN with 11-bit addresses: a car on another protocol answers nothing here.
 
 Type a note before each run: what the dash shows and what is switched on. Without it the
 numbers cannot be compared later.
@@ -60,12 +73,12 @@ frame holds, and an ELM327 cannot send a longer request.
 
 ## Files
 One per run, in `Download/EVDash`, named `<car>-<run>-<date>-<time>.jsonl`. `<run>` is
-`check`, `explore`, `drive` or `watch`. **Share** sends it.
+`check`, `explore`, `drive`, `watch`, `obd` or `obdwatch`. **Share** sends it.
 One JSON object per line, so a file that was cut off is still readable. `t` is the time in ms.
 
 | `type` | Fields |
 | --- | --- |
-| `start` | `kit` (check, explore, drive, watch), `car`, `app`, `at`, `note` |
+| `start` | `kit` (check, explore, drive, watch, obd, obdwatch), `car`, `app`, `at`, `note` |
 | `adapter` | `cmd`, `raw`: AT commands |
 | `read` | `ecu`, `cmd`, `raw`: the reply as frames. `7EA 05 62 111A 0057` without spaces = `7E2` answers DID `111A` with `0057` |
 | `value` | `name`, `ecu`, `did`, `value`: decoded with the profile, `null` if it failed |
@@ -73,6 +86,8 @@ One JSON object per line, so a file that was cut off is still readable. `t` is t
 | `result` | `verdict`, `ecus` with names, `good`, `missing`, `protocol` |
 | `plan`, `block`, `pause` | progress of B. Refusals (`7F 22 31`) are left out and only counted per block. From 0.13.0 `block` has `dids`: `"DID:bytes:hex"` for each DID found, with the first 8 bytes |
 | `note` | `text`: a note added during Watch (0.13.0) |
+| `obd` | `ecu` (reply address), `pid`, `name`, `value` (`null` if the app cannot read it), `raw`: one standard value of run D (0.14.0) |
+| `obdresult` | `ecus`: by reply address its `name`, the `supported` PIDs and how many `answered` (0.14.0) |
 
 **Never commit these files.** The repo is public, and raw replies can hold things nobody
 has recognised yet. `captures/` is ignored by Git. Publish only single frames that you have

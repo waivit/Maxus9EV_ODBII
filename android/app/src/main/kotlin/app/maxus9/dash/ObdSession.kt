@@ -29,7 +29,7 @@ import app.maxus9.dash.core.Link
 import app.maxus9.dash.core.LiveReader
 import app.maxus9.dash.core.Snapshot
 import app.maxus9.dash.core.UnknownAdapterException
-import app.maxus9.dash.core.Watch
+import app.maxus9.dash.core.Watcher
 import java.io.Closeable
 import java.io.IOException
 import java.util.UUID
@@ -109,8 +109,8 @@ class ObdSession(
     @Volatile var kit: KitLog? = null
     /** Read beside the live values while a drive is recorded. */
     @Volatile var drive: DriveLog? = null
-    /** Read instead of the live values while it is set, once a second. */
-    @Volatile var watch: Watch? = null
+    /** Read instead of the live values while it is set: [Watch] or [StdWatch]. */
+    @Volatile var watch: Watcher? = null
 
     /** Queues a run of the field kit. [done] gets null when the link was lost. */
     fun <T> field(work: (Elm327, CarProfile, (String) -> Unit) -> T, done: (T?) -> Unit): Boolean = submit(Job({ elm, car, step ->
@@ -233,7 +233,7 @@ class ObdSession(
                     val got = watching.round(elm)
                     if (got > 0) onLive()
                     phase(if (got > 0) Phase.LIVE else Phase.CAR_SILENT)
-                    val until = begun + Watch.EVERY
+                    val until = begun + watching.every
                     while (job == null && watch === watching) {
                         val left = until - SystemClock.elapsedRealtime()
                         if (left <= 0) break

@@ -22,7 +22,7 @@ internal object Palette {
     val NIGHT = Color.rgb(8, 15, 25)
 }
 
-/** Cache only the small, static tab glyphs for this Activity and display density. */
+/** Cache small static glyphs for this Activity and display density. */
 internal class DashIcons(private val context: Context) {
     private val glyphs = mutableMapOf<Pair<Int, Int>, Bitmap>()
     private var density = 0f
@@ -33,7 +33,7 @@ internal class DashIcons(private val context: Context) {
             glyphs.clear()
             density = metrics.density
         }
-        val size = ((if (index == 7) 28 else 22) * density).toInt()
+        val size = (when (index) { 7 -> 28; HEART -> 40; in 8..20 -> 19; else -> 22 } * density).toInt()
         val glyph = glyphs.getOrPut(index to tint) {
             val bitmap = Bitmap.createBitmap(metrics, size, size, Bitmap.Config.ARGB_8888)
             val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -70,7 +70,100 @@ internal class DashIcons(private val context: Context) {
             }
             6 -> stroke(-6,-6,5,5,0,10,0,-10,5,-5,-6,6)
             7 -> stroke(-11,6,-5,-6,0,6,5,-6,11,6)
+            HEART -> {
+                stroke(0,9,-8,1)
+                cubicTo(-14f,-6f,-5f,-12f,0f,-6f)
+                cubicTo(5f,-12f,14f,-6f,8f,1f)
+                lineTo(0f,9f)
+                stroke(-6,0,-3,0,-1,-3,1,3,3,0,6,0)
+            }
+            ROAD -> { stroke(-5,-9,-10,9); stroke(5,-9,10,9); for (y in -9..5 step 7) stroke(0,y,0,y+4) }
+            SHIELD -> {
+                stroke(0,-10,9,-6,9,0)
+                quadTo(8f,7f,0f,11f); quadTo(-8f,7f,-9f,0f)
+                stroke(-9,0,-9,-6,0,-10); stroke(1,-5,-3,1,2,1,-1,6)
+            }
+            BAT_TEMP, MOTOR_TEMP -> {
+                if (index == BAT_TEMP) { stroke(1,-8,-10,-8,-10,6,1,6); stroke(-7,-3,-7,1) }
+                else { stroke(1,-6,-7,-6,-7,6,1,6); stroke(-10,-3,-10,3); stroke(-7,0,-10,0) }
+                stroke(-3,-3,-3,1); stroke(4,3,4,-8)
+                arcTo(4f,-10f,8f,-6f,180f,180f,false)
+                lineTo(8f,3f); arcTo(2f,2f,10f,10f,-60f,300f,false); stroke(6,-1,6,6)
+            }
+            CELLS -> {
+                addRect(-10f,-8f,-5f,8f,Path.Direction.CW); addRect(-1f,-4f,4f,8f,Path.Direction.CW)
+                stroke(8,-8,8,-4); stroke(6,-6,8,-8,10,-6); stroke(6,3,8,5,10,3); stroke(8,1,8,5)
+            }
+            BOLT -> stroke(2,-11,-8,2,-1,2,-3,11,8,-3,1,-3,2,-11)
+            AUX -> {
+                addRect(-10f,-5f,10f,8f,Path.Direction.CW)
+                stroke(-7,-5,-7,-8,-4,-8,-4,-5); stroke(4,-5,4,-8,7,-8,7,-5)
+                stroke(-7,1,-3,1); stroke(3,1,7,1); stroke(5,-1,5,3)
+            }
+            MOTOR -> {
+                addRect(-8f,-7f,7f,7f,Path.Direction.CW); stroke(-11,-4,-11,4); stroke(7,-2,11,-2,11,2,7,2)
+                stroke(-4,3,-4,-3,-1,1,3,-3,3,3); stroke(-5,10,4,10)
+            }
+            REGEN -> { addArc(-9f,-9f,9f,9f,170f,315f); stroke(-10,-5,-10,2,-3,2); stroke(2,-5,-2,0,2,0,0,5) }
+            FAN -> {
+                moveTo(0f,-2f); cubicTo(-4f,-15f,10f,-11f,5f,-4f); lineTo(2f,-1f)
+                cubicTo(15f,-5f,11f,9f,4f,5f); lineTo(1f,2f)
+                cubicTo(5f,15f,-10f,11f,-5f,4f); lineTo(-2f,1f)
+                cubicTo(-15f,5f,-11f,-10f,-4f,-5f); close()
+            }
         }
+    }
+
+    companion object {
+        const val HEART = 8
+        const val ROAD = 9
+        const val SHIELD = 10
+        const val BAT_TEMP = 11
+        const val MOTOR_TEMP = 12
+        const val CELLS = 13
+        const val BOLT = 14
+        const val AUX = 15
+        const val MOTOR = 16
+        const val REGEN = 17
+        const val FAN = 18
+    }
+}
+
+/** Live panels sit on solid NIGHT. Opaque surfaces avoid blending every cached pixel. */
+internal fun dashboardBitmap(resources: android.content.res.Resources, w: Int, h: Int): Bitmap =
+    Bitmap.createBitmap(resources.displayMetrics, w, h, Bitmap.Config.ARGB_8888, false).apply {
+        eraseColor(Palette.NIGHT)
+    }
+
+/** Rasterize a fixed caption once at its measured size, keeping the full accessible label. */
+internal class MetricCaption(context: Context, private val label: String, private val symbol: Drawable,
+                            limit: Int) : View(context) {
+    private val maxPx = android.util.TypedValue.applyDimension(
+        android.util.TypedValue.COMPLEX_UNIT_SP, limit.toFloat(), resources.displayMetrics)
+    private var caption: Bitmap? = null
+
+    init { contentDescription = label }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        if (w <= 0 || h <= 0) return
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Palette.MUTED
+            textSize = maxPx
+        }
+        val side = minOf(symbol.intrinsicWidth, h, w/3)
+        val left = side * 1.28f
+        paint.textSize *= minOf(1f, (w-left)/paint.measureText(label), h/(paint.descent()-paint.ascent()))
+        val width = minOf(w, (left + paint.measureText(label)).toInt()+2)
+        caption = dashboardBitmap(resources, width, h).also {
+            val canvas = Canvas(it)
+            symbol.setBounds(0, (h-side)/2, side, (h-side)/2 + side)
+            symbol.draw(canvas)
+            canvas.drawText(label, left, (h-paint.ascent()-paint.descent())/2, paint)
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        caption?.let { canvas.drawBitmap(it, 0f, 0f, null) }
     }
 }
 
@@ -102,7 +195,10 @@ internal class SpreadBar(context: Context) : View(context) {
  * Fixed layout slot. Text changes only invalidate the slot, without re-running
  * TextView autosizing or requesting layout of the dashboard at sample rate.
  */
-internal class Readout(context: Context, limit: Int) : View(context) {
+internal class Readout(
+    context: Context, limit: Int, private val centered: Boolean = false,
+    private val unitScale: Float = .38f
+) : View(context) {
     private val maxPx = android.util.TypedValue.applyDimension(
         android.util.TypedValue.COMPLEX_UNIT_SP, limit.toFloat(), resources.displayMetrics)
     private val digits = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = android.graphics.Typeface.DEFAULT_BOLD }
@@ -110,6 +206,7 @@ internal class Readout(context: Context, limit: Int) : View(context) {
     private var number = ""
     private var unit = ""
     private var unitX = 0f
+    private var numberX = 0f
     private var baseline = 0f
 
     fun show(text: String, tint: Int, units: String) {
@@ -127,17 +224,18 @@ internal class Readout(context: Context, limit: Int) : View(context) {
     private fun fit() {
         if (width == 0 || height == 0 || number.isEmpty()) return
         digits.textSize = maxPx
-        suffix.textSize = maxPx * 0.38f
+        suffix.textSize = maxPx * unitScale
         val span = digits.measureText(number) + suffix.measureText(unit)
         val scale = minOf(1f, (width - 1).coerceAtLeast(1) / span, height / (digits.descent() - digits.ascent()))
         digits.textSize = maxPx * scale
-        suffix.textSize = digits.textSize * 0.38f
+        suffix.textSize = digits.textSize * unitScale
         baseline = (height - digits.ascent() - digits.descent()) / 2
-        unitX = digits.measureText(number)
+        numberX = if (centered) (width - span * scale) / 2 else 0f
+        unitX = numberX + digits.measureText(number)
     }
 
     override fun onDraw(canvas: Canvas) {
-        canvas.drawText(number, 0f, baseline, digits)
+        canvas.drawText(number, numberX, baseline, digits)
         if (unit.isNotEmpty()) canvas.drawText(unit, unitX, baseline, suffix)
     }
 }

@@ -21,7 +21,7 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | – | Car profiles, renamed EV Dash (0.9.0) | released with 0.10.0 |
 | – | BLE adapters (0.10.0) | at the car 2026-12-17: updated inside the app, the old Classic adapter still connects. BLE itself: pretend radio only (H16) |
 | – | Field kit, trial profile for the Aion V (0.11.0) | desk: pretend cars only (H17) |
-| – | Pages by use, 12 V details behind a button, fewer requests (0.12.0) | desk: pretend car only. Several values per request: test in Quick check (H18) |
+| – | Pages by use, 12 V details behind a button, fewer requests, new icon and dashboard look (0.12.0) | desk: pretend car only. Several values per request: test in Quick check (H18) |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
 
 Versions 0.1.0 and 0.2.0 send **read requests only**. From 0.3.0 the app can also
@@ -62,7 +62,7 @@ it opens with **12 V details** on Overview.
 | --- | --- |
 | Overview | for a parked car: SOC and SOH large; odometer, HV insulation, battery temperature, cell spread, pack voltage, 12 V; power and how it splits, see below |
 | Battery | highest and lowest cell with their cell numbers, spread, and the 12 modules, see below |
-| Drive | power with its split, motor speed and regen large; SOC, motor temperature, battery temperature, road speed, regen level |
+| Drive | power with its split and a motor speed dial large; SOC, motor temperature, battery temperature, road speed, regen level |
 | Energy | kWh/100 km per 5 minutes, see below |
 | 12 V details | opens from Overview, see below |
 | Scan | trouble codes, see below |
@@ -85,15 +85,23 @@ learned distance is kept per car.
 A `*` marks a value that was not confirmed in a car (from 0.12.0). A trial car does
 not get it, because none of its values are confirmed.
 
+**Look (from 0.12.0).** The app icon is a plain "M" line on navy, the same mark as in the
+top bar, with a one-colour version for themed icons. Values on Overview and Drive have a
+small symbol and short names. The motor speed dial is full at 10,000 rpm: a display
+scale, not the motor's limit. The number keeps its sign.
+
 **Where the power goes (from 0.12.0).** Overview and Drive split the power of the pack
 in two:
-- **12 V systems:** what the DC/DC gives the 12 V side (`7E4 B023`, unconfirmed, H13):
+- **12 V:** what the DC/DC gives the 12 V side (`7E4 B023`, unconfirmed, H13):
   lights, fans, pumps, screens and the ECUs.
-- **Motor, A/C, heater:** the rest. The A/C compressor and the heater run on high
+- **Drive + HVAC:** the rest. The A/C compressor and the heater run on high
   voltage, not through the DC/DC, and the car gives no value for them yet. So the rest
   of a parked car is close to what heating or cooling takes, and while driving it is
   the motor and the A/C together.
-- While power comes in (charging, regen) only the 12 V part is shown.
+- While power comes in (charging, regen) only the 12 V part has a value; Drive + HVAC
+  shows `--`.
+- Values not confirmed in the car say so in amber below: "* Unconfirmed on" and the
+  car's name.
 
 On Drive the power bar goes right for power out and left, in green, for regen or
 charging (from 0.6.2). Its scale is fixed at −60 to 180 kW. Beyond that the bar is

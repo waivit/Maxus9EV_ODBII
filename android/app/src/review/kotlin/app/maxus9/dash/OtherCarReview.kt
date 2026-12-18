@@ -59,11 +59,11 @@ class OtherCarReview {
         }
         save("overview")
         texts(root()).let { t ->
-            assertTrue("$t", "63 %" in t && t.any { it.startsWith("HEALTH") } && "98.0 %" in t)
-            for (no in listOf("Cell spread", "12 V battery", "Battery temp")) assertFalse(no, no in t)
+            assertTrue("$t", "63 %" in t && t.any { it.startsWith("SOH") } && "98.0 %" in t)
+            for (no in listOf("Cell Δ", "12 V", "Batt. temp")) assertFalse(no, no in t)
         }
         tab("Drive"); save("drive")
-        texts(root()).let { t -> for (no in listOf("Odometer", "Regen level", "Motor temp")) assertFalse(no, no in t) }
+        texts(root()).let { t -> for (no in listOf("ODO", "Regen", "Motor temp")) assertFalse(no, no in t) }
         tab("Scan")
         assertTrue(texts(root()).any { "7E0" in it }); assertFalse(texts(root()).any { "7E5" in it })
         // Codes of some ECU are on the screen, but this car has no button to clear them.

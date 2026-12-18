@@ -72,6 +72,7 @@ class DashboardReview {
             build.invoke(a)
             check(session.board == board)
             val view = root()
+            val frames = mutableListOf<Pair<Long, Snapshot>>()
             val times = mutableListOf<Long>()
             val binds = mutableListOf<Long>()
             var layouts = 0
@@ -80,6 +81,7 @@ class DashboardReview {
                 now += if (board == Board.IDLE) 2000 else 250
                 live.cycle(session.board)
                 val snap = live.snapshot()
+                if (board == Board.MAIN || board == Board.DRIVE) frames.add(now to snap)
                 val start = System.nanoTime()
                 bind.invoke(a, snap)
                 val bound = System.nanoTime()
@@ -92,6 +94,22 @@ class DashboardReview {
             }
             report.appendLine("$board,${times.sorted()[19]},${times.sorted()[37]},${binds.sorted()[19]},$layouts")
             save(i + 3)
+            if (frames.isNotEmpty()) {
+                val samples = StringBuilder("frame_us,bind_us,layout\n")
+                repeat(6) { pass ->
+                    for ((at, snap) in frames) {
+                        now = at
+                        val start = System.nanoTime()
+                        bind.invoke(a, snap)
+                        val bound = System.nanoTime()
+                        val layout = view.isLayoutRequested
+                        render(view)
+                        val elapsed = System.nanoTime() - start
+                        if (pass > 0) samples.appendLine("${elapsed / 1000},${(bound - start) / 1000},$layout")
+                    }
+                }
+                File(dir, "$device-$board.csv").writeText(samples.toString())
+            }
             if (i == 0) {
                 for ((j, amps) in listOf(106.0, -70.0, -17.2).withIndex()) {
                     val samples = Pid.values().mapNotNull { p -> live.snapshot()[p]?.let { p to Reading(it, now, null) } }.toMap().toMutableMap()
@@ -178,7 +196,11 @@ class DashboardReview {
         check(session.board == Board.MAIN)
         File(dir, "$device.trace").writeText(trace.toString())
         val baseline = File(dir.parentFile, "before/$device.trace")
-        if (dir.name != "before" && baseline.exists()) {
+        val reference = System.getProperty("review.reference")
+        if (reference != null) {
+            val original = File(reference, "$device.trace")
+            check(original.readText() == trace.toString()) { "ECU traffic changed on $device" }
+        } else if (dir.name != "before" && baseline.exists()) {
             // Battery's shared pair remains due from the actual acquisition time,
             // so later pairs may move across module groups. Compare every other
             // command in order, and limit each allowed BMS DID separately.

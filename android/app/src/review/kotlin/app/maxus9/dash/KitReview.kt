@@ -89,6 +89,34 @@ class KitReview {
         // Leaving and coming back: one press on the tab goes back to the Link page.
         view("Link").performClick(); assertTrue(has("Car")); assertFalse(has("Quick check ·"))
         assertFalse(session.ready); assertNull(session.kit); assertNull(session.drive)
+
+        // Other car: no live pages, the field kit finds values and watches a few of them.
+        val other = (field("cars").get(a) as List<*>).first { (it as CarProfile).id == "other" } as CarProfile
+        call("chooseCar", CarProfile::class.java to other)
+        assertFalse("no live pages", all(root()).any { it.text == "Overview" }); assertTrue(has("No profile"))
+        save("11-other-link", h * 2)
+        File(a.filesDir, "explored-other.txt").writeText("#7E2:1100\n7E2 1102 2 0057\n7E2 1105 1 7E\n7E3 1444 2 364C\n" +
+            "7E3 1450 20 0102030405060708\n7E3 1460 2\n")
+        view("Field kit").performClick()
+        assertTrue(has("Found values (5)")); assertTrue(has("Forget the found list")); save("12-other-kit")
+        view("Found values").performClick()
+        view("  1102").performClick(); view("  1444").performClick()
+        assertTrue(has("✓ 1102")); assertTrue(has("Watch 2")); save("13-found")
+        view("Watch 2").performClick()
+        assertTrue("no adapter, no watch", has("Cannot watch")); assertNull(session.watch)
+        // The watch page with invented readings.
+        val picks = (field("picks").get(a) as List<*>).map { it as Found }
+        val w = Watch(picks)
+        val at = android.os.SystemClock.elapsedRealtime()
+        w.items[0].seen = Watch.Seen(intArrayOf(0x00, 0x57), 85, 87, 2, at)
+        w.items[1].seen = Watch.Seen(intArrayOf(0x36, 0x4C), 13900, 13900, 0, 0)
+        session.watch = w
+        val page = Class.forName("app.maxus9.dash.MainActivity\$Page").enumConstants!!.first { (it as Enum<*>).name == "WATCH" }
+        field("page").set(a, page); call("build")
+        assertTrue(has("00 57")); assertTrue(has("unsigned 87 · signed 87 · ÷10 8.7")); assertTrue(has("changed 2×"))
+        save("14-watch")
+        view("Stop watching").performClick()
+        assertNull(session.watch); assertNull(session.kit); assertTrue(has("Found values ·"))
         controller.destroy()
     }
 }

@@ -59,12 +59,15 @@ class DashFit(val scale: Double, val offset: Double, val from: Double, val to: D
 class CarProfile private constructor(
     val id: String, val name: String, val also: String,
     val ecus: List<Ecu>, private val specs: Map<Pid, Spec>, val modules: Modules?, val dashFit: DashFit?,
-    private val identEcu: String, private val identDid: String, private val identText: String,
+    /** Null for a [generic] profile: it cannot recognise any model. */
+    private val identEcu: String?, private val identDid: String?, private val identText: String?,
     val codeSource: String, private val meanings: Map<String, String>,
     /** Nothing in it was checked in a car yet. The screen says so on every page. */
     val trial: Boolean,
     /** Addresses the field kit records although their meaning is open. */
     val extras: List<Extra>,
+    /** "Other car": no values and no model, only the field kit and the scan. */
+    val generic: Boolean = false,
 ) {
     operator fun get(p: Pid): Spec? = specs[p]
 
@@ -77,8 +80,10 @@ class CarProfile private constructor(
     fun meaning(ecu: String, code: String): String? = meanings["$ecu $code"]
 
     /** Null = the car did not answer. */
-    fun recognises(elm: Elm327): Boolean? =
-        elm.read22(identEcu, identDid)?.let { d -> identText in d.map { it.toChar() }.joinToString("") }
+    fun recognises(elm: Elm327): Boolean? {
+        val ecu = identEcu ?: return null
+        return elm.read22(ecu, identDid!!)?.let { d -> identText!! in d.map { it.toChar() }.joinToString("") }
+    }
 
     companion object {
         private const val FORMAT = 1
@@ -96,6 +101,14 @@ class CarProfile private constructor(
             val id = o.getString("id").also { require(ID.matches(it)) { "bad id $it" } }
             val ecus = o.getJSONArray("ecus").objects().map { Ecu(ecu(it), it.getString("name"), it.getString("about")) }
             require(ecus.isNotEmpty() && ecus.distinctBy { it.id }.size == ecus.size) { "bad list of ECUs" }
+            val generic = o.optBoolean("generic")
+            if (generic) {
+                // A car nobody described yet: nothing that could be mistaken for a known value.
+                for (k in listOf("values", "identify", "modules", "dashSoc", "codes", "extras"))
+                    require(!o.has(k)) { "a generic profile has no $k" }
+                return CarProfile(id, o.getString("name"), o.optString("also"), ecus, emptyMap(), null, null,
+                    null, null, null, "", emptyMap(), false, emptyList(), true)
+            }
             val values = o.getJSONObject("values")
             val specs = values.keys().asSequence().associate { key ->
                 val pid = Pid.values().firstOrNull { it.name == key && it != Pid.OBD_12V }

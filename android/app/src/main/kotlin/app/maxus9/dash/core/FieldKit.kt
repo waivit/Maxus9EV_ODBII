@@ -1,5 +1,6 @@
 package app.maxus9.dash.core
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
@@ -232,13 +233,22 @@ class Explorer(
                 continue
             }
             silent = 0
-            if (r.did == did) here += "${b.ecu} $did ${r.data.size}"
+            if (r.did == did) here += "${b.ecu} $did ${r.data.size} ${first(r.data)}"
         }
         found += here.size
         blocks++
-        out.mark("block", "id" to b.id, "found" to here.size)
+        // "DID:bytes:hex", so the shared file holds the list, not only the count.
+        out.mark("block", "id" to b.id, "found" to here.size,
+            "dids" to JSONArray(here.map { it.split(' ').drop(1).joinToString(":") }))
         save(b.id, here)
         return true
+    }
+
+    /** The first bytes of a reply as hex, with anything VIN-like masked first. */
+    private fun first(d: IntArray): String {
+        val c = d.copyOf()
+        SafetyGate.scrubVin(c)
+        return c.take(FIRST).joinToString("") { "%02X".format(it) }
     }
 
     class Block(val ecu: String, val from: Int, val likely: Boolean) {
@@ -262,6 +272,8 @@ class Explorer(
     companion object {
         const val SIZE = 64
         const val WITHOUT_SPEED = 300_000L
+        /** Bytes of each reply kept for the list on the screen. */
+        const val FIRST = 8
         private const val SILENT_ROW = 8
         private val USUAL = listOf(0x11, 0x14, 0x20, 0x10, 0x12, 0x13, 0x21, 0x22, 0x23, 0x01, 0x02, 0x03, 0x05)
     }
@@ -275,7 +287,7 @@ class DriveLog(private val car: CarProfile, found: List<String>) {
     private val shown = Pid.values().mapNotNull { car[it] }.map { it.ecu to it.did }.toSet()
     /** Long replies would hold up the live values. */
     private val list = (car.extras.map { it.ecu to it.did } + found.mapNotNull { f ->
-        f.split(' ').takeIf { it.size == 3 && (it[2].toIntOrNull() ?: 99) <= 4 }?.let { it[0] to it[1] }
+        Found.parse(f)?.takeIf { it.bytes <= 4 }?.let { it.ecu to it.did }
     }).distinct().filter { it !in shown }
     private val slow = shown.toList()
     private var next = 0
@@ -293,4 +305,70 @@ class DriveLog(private val car: CarProfile, found: List<String>) {
     }
 
     private companion object { const val PER_ROUND = 4 }
+}
+
+/**
+ * One line of the list [Explorer] keeps: "ECU DID bytes hex". Lines from 0.11.0 and
+ * 0.12.0 have no hex.
+ */
+class Found(val ecu: String, val did: String, val bytes: Int, val hex: String) {
+    companion object {
+        private val ECU = Regex("7E[0-7]")
+        private val DID = Regex("[0-9A-F]{4}")
+        private val HEX = Regex("[0-9A-F*]*")
+
+        fun parse(line: String): Found? {
+            val p = line.split(' ')
+            if (p.size !in 3..4 || !ECU.matches(p[0]) || !DID.matches(p[1])) return null
+            val bytes = p[2].toIntOrNull()?.takeIf { it > 0 } ?: return null
+            val hex = p.getOrNull(3).orEmpty().takeIf { HEX.matches(it) } ?: return null
+            return Found(p[0], p[1], bytes, hex)
+        }
+    }
+}
+
+/**
+ * Reads a few of the DIDs [Explorer] found, once a second, so they can be compared with
+ * the dash while something changes. Only service 22, only found DIDs, never F0xx-FFxx.
+ * The worker calls [round]; the screen reads [items].
+ */
+class Watch(chosen: List<Found>) {
+    init { require(chosen.size in 1..MAX && chosen.none { it.did.startsWith("F") }) { "watch 1 to $MAX found values" } }
+
+    /** What the screen shows of one DID. Replaced as a whole, so the screen never sees half of it. */
+    class Seen(val data: IntArray?, val low: Long?, val high: Long?, val changes: Int, val changedAt: Long)
+
+    class Item(val found: Found) {
+        @Volatile var seen = Seen(null, null, null, 0, 0); internal set
+    }
+
+    val items = chosen.map(::Item)
+
+    /** Asks each DID once. Returns how many answered. */
+    fun round(elm: Elm327): Int {
+        var answered = 0
+        for (it in items) {
+            val f = it.found
+            val r = elm.request(f.ecu, "22 ${f.did.take(2)} ${f.did.drop(2)}")?.let(Uds::parse22)
+            val d = r?.takeIf { x -> x.did == f.did && x.nrc == null }?.data ?: continue
+            answered++
+            val old = it.seen
+            val n = unsigned(d)
+            val changed = old.data != null && !old.data.contentEquals(d)
+            it.seen = Seen(d,
+                n?.let { v -> minOf(v, old.low ?: v) }, n?.let { v -> maxOf(v, old.high ?: v) },
+                old.changes + if (changed) 1 else 0, if (changed) elm.now() else old.changedAt)
+        }
+        return answered
+    }
+
+    companion object {
+        const val MAX = 4
+        const val EVERY = 1_000L
+
+        /** Big-endian, for 1 to 4 bytes. Null for longer replies. */
+        fun unsigned(d: IntArray): Long? = if (d.size !in 1..4) null else d.fold(0L) { a, b -> (a shl 8) or b.toLong() }
+
+        fun signed(d: IntArray): Long? = unsigned(d)?.let { v -> val bits = 8 * d.size; if (v >= 1L shl (bits - 1)) v - (1L shl bits) else v }
+    }
 }

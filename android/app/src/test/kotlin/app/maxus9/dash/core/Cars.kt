@@ -7,6 +7,8 @@ val MAXUS9 = CarProfile.parse(File("src/main/assets/cars/maxus9.json").readText(
 
 val AIONV = CarProfile.parse(File("src/main/assets/cars/aionv.json").readText())
 
+val OTHER = CarProfile.parse(File("src/main/assets/cars/other.json").readText())
+
 /**
  * An invented car for the tests, with other addresses and fewer values. It is not
  * any real model.

@@ -190,9 +190,11 @@ class FieldKitTest {
         val r = Rig(Car(systems, small))
         val done = mutableSetOf<String>(); val stop = AtomicBoolean()
         explorer(r, AIONV, done, stop) { if (done.size == 13 * 4 * 4) stop.set(true) }.run()
-        val expected = small.filterKeys { it.substring(4, 5) != "F" }.map { (k, v) -> "$k ${v.length / 2}" }.toSet()
+        val expected = small.filterKeys { it.substring(4, 5) != "F" }.map { (k, v) -> "$k ${v.length / 2} ${v.take(2 * Explorer.FIRST)}" }.toSet()
         assertEquals(expected, found.toSet()); assertEquals("nothing twice", found.size, found.distinct().size)
         assertTrue("refusals are only counted", r.json().none { "7F2231" in it.optString("raw") })
+        val listed = r.json().filter { it.getString("type") == "block" }.flatMap { b -> (0 until b.getJSONArray("dids").length()).map { b.getJSONArray("dids").getString(it) } }
+        assertTrue("the shared file has the list", "1444:2:364C" in listed && listed.size == found.size)
         assertTrue("the known ranges come first", (r.car as Car).asked.filterNot { it.substring(4, 6) == "F1" || it.endsWith("1477") }.first().startsWith("7E2 1"))
     }
 
@@ -236,6 +238,68 @@ class FieldKitTest {
         val done = mutableSetOf<String>()
         assertThrows(IOException::class.java) { explorer(r, AIONV, done).run() }
         assertEquals(4, done.size); assertTrue(r.json().count { it.getString("type") == "block" } == 4)
+    }
+
+    @Test fun theListKeepsTheFirstBytesWithoutAVin() {
+        val vin = hex("LXXXXXXXXXX123456")
+        val r = Rig(Car(systems, aion + ("7E2 1234" to vin)))
+        val done = mutableSetOf<String>(); val stop = AtomicBoolean()
+        explorer(r, AIONV, done, stop) { if ("7E2:1200" in done) stop.set(true) }.run()
+        val line = found.single { it.startsWith("7E2 1234") }
+        assertEquals("7E2 1234 17 " + "2A".repeat(Explorer.FIRST), line)
+    }
+
+    @Test fun foundLinesOldAndNew() {
+        val old = Found.parse("7E3 1444 2")!!; assertEquals("", old.hex); assertEquals(2, old.bytes)
+        val new = Found.parse("7E2 1151 300 2087208720872087")!!; assertEquals(300, new.bytes); assertEquals("2087208720872087", new.hex)
+        for (bad in listOf("rubbish", "7E8 1444 2", "7E3 14G4 2", "7E3 1444 0", "7E3 1444 2 xyz", "#7E2:1400")) assertNull(bad, Found.parse(bad))
+    }
+
+    // ---- watch ----
+    @Test fun watchReadsOnlyWhatWasChosen() {
+        val car = Car(systems, aion); val r = Rig(car)
+        val w = Watch(listOf(Found("7E2", "111A", 2, ""), Found("7E3", "144D", 2, ""), Found("7E2", "9999", 2, "")))
+        car.asked.clear()
+        repeat(3) { assertEquals(2, w.round(r.elm)) }
+        assertEquals(listOf("7E2 111A", "7E3 144D", "7E2 9999"), car.asked.distinct())
+        assertEquals(9, car.asked.size)
+        assertArrayEquals(intArrayOf(0x00, 0x57), w.items[0].seen.data)
+        assertEquals(87L, w.items[0].seen.low); assertEquals(0, w.items[0].seen.changes)
+        assertNull("a refusal is no value", w.items[2].seen.data)
+        assertTrue(r.car.sent.all(SafetyGate::allowed))
+    }
+
+    @Test fun watchNoticesAChange() {
+        var soc = "0057"
+        val car = object : Car(systems, aion) { override fun reply(cmd: String) = if (cmd == "22 11 1A") "7EA0562111A$soc" else super.reply(cmd) }
+        val r = Rig(car)
+        val w = Watch(listOf(Found("7E2", "111A", 2, "")))
+        w.round(r.elm); soc = "0058"; r.now = 5_000; w.round(r.elm); w.round(r.elm)
+        val s = w.items[0].seen
+        assertEquals(1, s.changes); assertEquals(5_000L, s.changedAt); assertEquals(87L, s.low); assertEquals(88L, s.high)
+    }
+
+    @Test fun watchKeepsToItsLimits() {
+        val f = Found("7E2", "111A", 2, "")
+        assertThrows(IllegalArgumentException::class.java) { Watch(emptyList()) }
+        assertThrows(IllegalArgumentException::class.java) { Watch(List(Watch.MAX + 1) { f }) }
+        assertThrows(IllegalArgumentException::class.java) { Watch(listOf(Found("7E2", "F18C", 16, ""))) }
+        assertEquals(-1L, Watch.signed(intArrayOf(0xFF, 0xFF))); assertEquals(65535L, Watch.unsigned(intArrayOf(0xFF, 0xFF)))
+        assertNull(Watch.unsigned(IntArray(5)))
+    }
+
+    @Test fun theGateRefusesTheSerialNumber() {
+        for (bad in listOf("22 F1 8C", "22 F1 90", "22 B0 43 F1 8C", "22 F1 8C B0 43")) assertFalse(bad, SafetyGate.allowed(bad))
+        assertTrue(SafetyGate.allowed("22 F1 97")); assertTrue(SafetyGate.allowed("22 B0 43 B0 42"))
+    }
+
+    // ---- other car ----
+    @Test fun anOtherCarIsAskedOnlyForNames() {
+        val car = Car(systems, aion); val r = Rig(car)
+        val result = r.check(OTHER)
+        assertEquals(Verdict.OTHER_CAR, result.verdict); assertEquals(systems, result.ecus.keys)
+        assertTrue(car.asked.all { it.substring(4, 6) == "F1" })
+        assertTrue(r.car.sent.all(SafetyGate::allowed))
     }
 
     // ---- C: drive log ----

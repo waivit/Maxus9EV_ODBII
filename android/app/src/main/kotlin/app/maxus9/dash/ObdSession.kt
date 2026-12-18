@@ -29,6 +29,7 @@ import app.maxus9.dash.core.Link
 import app.maxus9.dash.core.LiveReader
 import app.maxus9.dash.core.Snapshot
 import app.maxus9.dash.core.UnknownAdapterException
+import app.maxus9.dash.core.Watch
 import java.io.Closeable
 import java.io.IOException
 import java.util.UUID
@@ -38,7 +39,7 @@ import java.util.UUID
  * reading, but the car did not name its model.
  * [UNKNOWN_ADAPTER], [NOT_ELM]: a BLE device the app cannot talk to, it stops trying.
  */
-enum class Phase { CONNECTING, WAITING, UNKNOWN_ADAPTER, NOT_ELM, CAR_SILENT, OTHER_CAR, UNSURE, LIVE }
+enum class Phase { CONNECTING, WAITING, UNKNOWN_ADAPTER, NOT_ELM, CAR_SILENT, OTHER_CAR, UNSURE, LIVE, NO_PROFILE }
 
 /** The chosen adapter and how to reach it. */
 class Dongle(val device: BluetoothDevice, val ble: Boolean)
@@ -108,6 +109,8 @@ class ObdSession(
     @Volatile var kit: KitLog? = null
     /** Read beside the live values while a drive is recorded. */
     @Volatile var drive: DriveLog? = null
+    /** Read instead of the live values while it is set, once a second. */
+    @Volatile var watch: Watch? = null
 
     /** Queues a run of the field kit. [done] gets null when the link was lost. */
     fun <T> field(work: (Elm327, CarProfile, (String) -> Unit) -> T, done: (T?) -> Unit): Boolean = submit(Job({ elm, car, step ->
@@ -225,6 +228,33 @@ class ObdSession(
                 }
                 val shown = board
                 val begun = SystemClock.elapsedRealtime()
+                val watching = watch
+                if (watching != null) {
+                    val got = watching.round(elm)
+                    if (got > 0) onLive()
+                    phase(if (got > 0) Phase.LIVE else Phase.CAR_SILENT)
+                    val until = begun + Watch.EVERY
+                    while (job == null && watch === watching) {
+                        val left = until - SystemClock.elapsedRealtime()
+                        if (left <= 0) break
+                        Thread.sleep(minOf(50L, left))
+                    }
+                    continue
+                }
+                if (car.generic) {
+                    // No values to read and no model to ask for. A drive log still records what was found.
+                    onLive()
+                    identity = Identity.UNKNOWN
+                    drive?.round(elm)
+                    phase(Phase.NO_PROFILE)
+                    val until = begun + 2_000L
+                    while (job == null && watch == null) {
+                        val left = until - SystemClock.elapsedRealtime()
+                        if (left <= 0) break
+                        Thread.sleep(minOf(50L, left))
+                    }
+                    continue
+                }
                 val who = check.ask()
                 if (who == Identity.OTHER) onLive()
                 val ok = if (who == Identity.OTHER) 0 else live.cycle(shown)
@@ -246,7 +276,7 @@ class ObdSession(
                 val until = if (ok == 0 && !recording && (shown != Board.TEST || who == Identity.OTHER)) ended + 5000
                     // A drive log keeps the pace it had before the overview slowed down.
                     else maxOf(begun + live.nextRoundMs(shown).let { if (recording) minOf(it, 2_000L) else it }, ended + 50)
-                while (job == null && board == shown) {
+                while (job == null && board == shown && watch == null) {
                     val left = until - SystemClock.elapsedRealtime()
                     if (left <= 0) break
                     Thread.sleep(minOf(50L, left))

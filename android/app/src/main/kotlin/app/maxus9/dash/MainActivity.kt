@@ -61,6 +61,7 @@ import app.maxus9.dash.core.Exist
 import app.maxus9.dash.core.Explorer
 import app.maxus9.dash.core.Extremes
 import app.maxus9.dash.core.Fate
+import app.maxus9.dash.core.Found
 import app.maxus9.dash.core.FreezeReply
 import app.maxus9.dash.core.Group
 import app.maxus9.dash.core.Identity
@@ -74,6 +75,7 @@ import app.maxus9.dash.core.Standstill
 import app.maxus9.dash.core.Trip
 import app.maxus9.dash.core.TurnsPerKm
 import app.maxus9.dash.core.Verdict
+import app.maxus9.dash.core.Watch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -85,7 +87,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 class MainActivity : Activity() {
-    private enum class Page { LIVE, DIAG, INFO, KIT, DETAIL }
+    private enum class Page { LIVE, DIAG, INFO, KIT, DETAIL, FOUND, WATCH }
     /** What the user asked to clear. [all] = every code in each listed ECU. */
     private class Target(val codes: List<Pair<DtcReply, Dtc>>, val all: Boolean) {
         val ecus get() = codes.map { it.first }.distinctBy { it.ecu }
@@ -179,7 +181,7 @@ class MainActivity : Activity() {
     private lateinit var checkIn: CheckIn
     private var recordLine: TextView? = null
     private var recordNote = ""
-    private val busy get() = scanning || clearing != null || freezing != null || kitRun != null
+    private val busy get() = scanning || clearing != null || freezing != null || kitRun != null || watching
 
     // The field kit. [kitRun] is the name of a run on the worker, a drive is recorded beside the live values.
     private lateinit var files: FieldFiles
@@ -193,6 +195,11 @@ class MainActivity : Activity() {
     private var kitParked = false
     private var kitLine: TextView? = null
     private val driving get() = session.drive != null
+    private val watching get() = session.watch != null
+    /** What the user ticked in the found list, for [Page.WATCH]. */
+    private val picks = mutableListOf<Found>()
+    /** Hex, numbers and changes of each watched DID, refreshed by the ticker. */
+    private val watchLines = mutableListOf<Triple<TextView, TextView, TextView>>()
     private var snapshot: Snapshot? = null
     private var statusText = ""
     private var statusColor = MUTED
@@ -204,7 +211,7 @@ class MainActivity : Activity() {
 
     /** Redraws once a second so values that went stale turn into "--". */
     private val ticker = object : Runnable {
-        override fun run() { showValues(); window.decorView.postDelayed(this, 1000) }
+        override fun run() { showValues(); showWatch(); window.decorView.postDelayed(this, 1000) }
     }
 
     private val btState = object : BroadcastReceiver() {
@@ -221,7 +228,7 @@ class MainActivity : Activity() {
         cars = assets.list("cars").orEmpty().sorted()
             .map { CarProfile.parse(assets.open("cars/$it").reader().use { r -> r.readText() }) }
         car = cars.firstOrNull { it.id == prefs.getString("car", FIRST_CAR) } ?: cars.first { it.id == FIRST_CAR }
-        board = prefs.getInt("board", 0).coerceIn(boards.indices)
+        board = if (boards.isEmpty()) 0 else prefs.getInt("board", 0).coerceIn(boards.indices)
         newTrip()
         session = ObdSession(applicationContext, ::onPhase, ::onSnapshot, ::onScanStep, ::onScanDone, ::onClearDone, ::onFreezeDone) { line ->
             runOnUiThread { addLog(line) }
@@ -249,6 +256,8 @@ class MainActivity : Activity() {
         if (c === car || busy || updater.busy) return
         stopRecording()
         endDrive()
+        endWatch()
+        picks.clear()
         kitNote = ""
         kitAdvice = ""
         recordNote = ""
@@ -304,7 +313,9 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         if (target != null) { target = null; build() }
         else if (page == Page.KIT) { page = Page.INFO; build() }
-        else if (page != Page.LIVE) { page = Page.LIVE; build() } else @Suppress("DEPRECATION") super.onBackPressed()
+        else if (page == Page.FOUND) { page = Page.KIT; build() }
+        else if (page == Page.WATCH) { page = Page.FOUND; build() }
+        else if (page != Page.LIVE && boards.isNotEmpty()) { page = Page.LIVE; build() } else @Suppress("DEPRECATION") super.onBackPressed()
     }
 
     private fun hasPermission() = Build.VERSION.SDK_INT < 31 ||
@@ -401,6 +412,7 @@ class MainActivity : Activity() {
         Phase.NOT_ELM -> setStatus("This BLE device does not answer like an ELM327 · open Link", RED)
         Phase.OTHER_CAR -> setStatus("This is not a ${car.name} · choose the car in Link", RED)
         Phase.UNSURE -> setStatus("Reading, but the car did not say its model · values may be wrong", AMBER)
+        Phase.NO_PROFILE -> setStatus("ELM327 connected · no profile for this car: use Field kit or Scan", AMBER)
     }.also { if (p == Phase.UNKNOWN_ADAPTER) fillBle() }.also { carLine?.update(carText()) }.also { if (p == Phase.WAITING) { snapshot = null; showValues() } }
 
     private fun onSnapshot(s: Snapshot) { snapshot = s; trip.add(s); record(s); showValues() }
@@ -455,6 +467,7 @@ class MainActivity : Activity() {
 
     private fun abandonScan() {
         endDrive()
+        if (watching) { endWatch(); if (page == Page.WATCH) { page = Page.FOUND; build() } }
         if (kitRun != null) { onKitDone("The connection dropped · what was read so far is saved", AMBER); return }
         if (!busy && target == null) return
         target = null
@@ -666,7 +679,8 @@ class MainActivity : Activity() {
             Verdict.NO_ADAPTER -> "1 of 5 · The adapter does not answer"
             Verdict.SILENT -> "2 of 5 · The adapter answers, the car does not" +
                 if (r!!.protocol.isEmpty()) "" else " on the usual protocol. It answers on protocol ${r.protocol}"
-            Verdict.OTHER_CAR -> "3 of 5 · The car answers, but not as a ${car.name}"
+            Verdict.OTHER_CAR -> if (car.generic) "3 of 5 · The car answers · the app has no profile for it yet"
+                else "3 of 5 · The car answers, but not as a ${car.name}"
             Verdict.PARTLY -> "4 of 5 · ${car.name} found · ${r!!.good.size} values read, missing ${r.missing.joinToString(", ") { it.name }}"
             Verdict.COMPLETE -> "5 of 5 · ${car.name} found · all ${r!!.good.size} values read"
         } + (if (systems.isEmpty()) "" else "\nSystems: $systems") + (if (r != null && r.extras > 0) "\nUncertain addresses that answer: ${r.extras}" else "") +
@@ -690,7 +704,7 @@ class MainActivity : Activity() {
     }
 
     private fun exploreFile() = File(filesDir, "explored-${car.id}.txt")
-    /** Finished blocks as "#block", the DIDs found as "ECU DID bytes". */
+    /** Finished blocks as "#block", the DIDs found as "ECU DID bytes hex" ("ECU DID bytes" before 0.13.0). */
     private fun explored(): List<String> = exploreFile().let { if (it.exists()) it.readLines() else emptyList() }
 
     private fun explore() {
@@ -740,6 +754,110 @@ class MainActivity : Activity() {
         if (page == Page.KIT) build()
     }
 
+    /** What Explore found for this car, once per address. */
+    private fun foundList(): List<Found> = explored().filterNot { it.startsWith("#") }.mapNotNull(Found::parse).distinctBy { it.ecu + it.did }
+
+    private fun startWatch() {
+        if (busy || driving || updater.busy || picks.isEmpty()) return
+        if (!session.ready) { kitNote = "Cannot watch: the ELM327 is not connected"; kitColor = RED; kitAdvice = ""; page = Page.KIT; build(); return }
+        openKit("watch")
+        session.watch = Watch(picks.toList())
+        page = Page.WATCH
+        build()
+    }
+
+    /** Does not redraw: [build] calls it too. */
+    private fun endWatch() {
+        if (!watching) return
+        session.watch = null
+        closeKit()
+        kitNote = "The watch is saved"
+        kitColor = GREEN
+        kitAdvice = "Share the file with what the dash showed"
+    }
+
+    private fun foundView(): View {
+        val col = column()
+        val all = foundList()
+        col.line("Found values · ${car.name}", Color.WHITE, 24f)
+        col.line("What answered in Explore, with its first bytes. Tap up to ${Watch.MAX}, then Watch them once a second " +
+            "while you compare with the dash. Nothing here says what a value means", MUTED)
+        val go = button("Watch ${picks.size} ›") { startWatch() }.apply { isEnabled = picks.isNotEmpty() && !busy && !driving && !updater.busy }
+        col.addView(go, LinearLayout.LayoutParams(-2, -2))
+        if (driving) col.line("Stop the drive log first", AMBER)
+        for ((ecu, list) in all.groupBy { it.ecu }) {
+            col.line("$ecu · ${list.size}", BLUE, 18f)
+            for (f in list) col.line("", Color.WHITE, 15f).apply {
+                typeface = Typeface.MONOSPACE
+                minHeight = dp(44)
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(8), 0, dp(8), 0)
+                fun draw() {
+                    val on = picks.any { it.ecu == f.ecu && it.did == f.did }
+                    text = (if (on) "✓ " else "  ") + "${f.did}  ${f.bytes} B  " + f.hex.ifEmpty { "–" } + if (f.bytes > Explorer.FIRST) " …" else ""
+                    setBackgroundColor(if (on) PICKED else Color.TRANSPARENT)
+                }
+                draw()
+                setOnClickListener {
+                    val at = picks.indexOfFirst { it.ecu == f.ecu && it.did == f.did }
+                    if (at >= 0) picks.removeAt(at) else if (picks.size < Watch.MAX) picks += f
+                    draw()
+                    go.text = "Watch ${picks.size} ›"
+                    go.isEnabled = picks.isNotEmpty() && !busy && !driving && !updater.busy
+                }
+            }
+        }
+        return ScrollView(this).apply { addView(col) }
+    }
+
+    private fun watchView(): View {
+        val col = column()
+        val w = session.watch
+        col.line("Watch · once a second", Color.WHITE, 24f)
+        col.line("Recorded in ${kitFile?.name ?: "the file"} · it stops when you leave this page", MUTED)
+        val note = EditText(this).apply {
+            hint = "What the dash shows now, e.g. 69 %, A/C on"
+            textSize = 16f; setTextColor(Color.WHITE); setHintTextColor(MUTED)
+        }
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        row.addView(note, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(button("Add to the file") {
+            val t = note.text.toString().trim()
+            if (t.isNotEmpty()) { session.kit?.mark("note", "text" to t); note.setText("") }
+        })
+        col.addView(row, LinearLayout.LayoutParams(-1, -2))
+        for (item in w?.items.orEmpty()) {
+            col.rule()
+            col.line("${item.found.ecu} ${item.found.did} · ${item.found.bytes} bytes", BLUE, 18f)
+            val hex = col.line("--", Color.WHITE, 26f).apply { typeface = Typeface.MONOSPACE }
+            val numbers = col.line("", Color.WHITE, 16f)
+            val range = col.line("", MUTED, 14f)
+            watchLines += Triple(hex, numbers, range)
+        }
+        col.rule()
+        col.addView(button("Stop watching") { endWatch(); page = Page.FOUND; build() }, LinearLayout.LayoutParams(-2, -2))
+        showWatch()
+        return ScrollView(this).apply { addView(col) }
+    }
+
+    /** Raw bytes and a few ways to read them. Which one is right is decided at the desk. */
+    private fun showWatch() {
+        val items = session.watch?.items ?: return
+        val now = android.os.SystemClock.elapsedRealtime()
+        for ((i, lines) in watchLines.withIndex()) {
+            val seen = items.getOrNull(i)?.seen ?: continue
+            val d = seen.data
+            val (hex, numbers, range) = lines
+            hex.text = d?.joinToString(" ") { "%02X".format(it) } ?: "--"
+            // Just changed: easy to spot while something is switched on or off.
+            hex.setTextColor(if (seen.changes > 0 && now - seen.changedAt < 2_000) AMBER else Color.WHITE)
+            val u = d?.let(Watch::unsigned)
+            numbers.text = if (u == null) (if (d == null) "No answer yet" else "Longer than 4 bytes · raw only")
+                else "unsigned $u · signed ${Watch.signed(d)} · ÷10 " + "%.1f".fmt(u / 10.0)
+            range.text = (if (seen.low != null) "lowest ${seen.low} · highest ${seen.high} · " else "") + "changed ${seen.changes}×"
+        }
+    }
+
     private fun share(f: File) {
         val i = files.share(f)
         if (i == null) { kitNote = "This file is too long to share on Android 9 or older"; build(); return }
@@ -783,6 +901,11 @@ class MainActivity : Activity() {
             setOnCheckedChangeListener { _, on -> kitParked = on; go.isEnabled = free && on }
         }, small())
         if (kitRun == "explore") left.addView(button("Stop exploring") { kitStop.set(true) }, small()) else left.addView(go, small())
+        val found = foundList()
+        if (found.isNotEmpty()) left.addView(button("Found values (${found.size}) · watch them ›") { page = Page.FOUND; build() }, small())
+        if (car.generic && blocks > 0) left.addView(button("Forget the found list") {
+            exploreFile().delete(); picks.clear(); kitNote = "The found list is empty · the next run starts again"; kitColor = MUTED; build()
+        }.apply { isEnabled = free }, small())
         left.line("C  Drive log · start it before you drive, stop it when parked", BLUE, 18f)
         left.addView(if (driving) button("Stop the drive log") { endDrive() } else button("Record a drive") { startDrive() }.apply { isEnabled = free }, small())
 
@@ -870,6 +993,11 @@ class MainActivity : Activity() {
         kitLine = null
         bleList = null
         if (page != Page.INFO) finder.stop()
+        // Watch reads only while its page is on the screen.
+        if (page != Page.WATCH) endWatch()
+        // A car without values has no live pages.
+        if ((page == Page.LIVE || page == Page.DETAIL) && boards.isEmpty()) page = Page.INFO
+        watchLines.clear()
         compactSplit = null
         motorDial = null
         cellSpread = null
@@ -900,6 +1028,8 @@ class MainActivity : Activity() {
             Page.INFO -> "Connection"
             Page.KIT -> "Field kit"
             Page.DETAIL -> "12 V details"
+            Page.FOUND -> "Found values"
+            Page.WATCH -> "Watch"
         }
         bar.addView(TextView(this).apply {
             val name = car.name.replace(" ", "  ")
@@ -926,6 +1056,8 @@ class MainActivity : Activity() {
             Page.INFO -> infoView()
             Page.KIT -> kitView()
             Page.DETAIL -> testView()
+            Page.FOUND -> foundView()
+            Page.WATCH -> watchView()
         }
         root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f).apply { setMargins(inset, dp(4), inset, dp(4)) })
         root.rule()
@@ -940,7 +1072,7 @@ class MainActivity : Activity() {
             Page.LIVE -> board
             Page.DETAIL -> 0                    // opened from the overview
             Page.DIAG -> boards.size
-            Page.INFO, Page.KIT -> boards.size + 1
+            Page.INFO, Page.KIT, Page.FOUND, Page.WATCH -> boards.size + 1
         }
         val labels = boards.map { it.second } + listOf("Scan", if (updater.state == Update.AVAILABLE) "Update" else "Link")
         for ((i, label) in labels.withIndex()) {
@@ -953,7 +1085,7 @@ class MainActivity : Activity() {
                 isFocusable = true
                 if (active) setBackgroundColor(PANEL)
                 setOnClickListener {
-                    if (active && page != Page.KIT && page != Page.DETAIL) return@setOnClickListener
+                    if (active && page == selectedPage(i)) return@setOnClickListener
                     target = null
                     if (i < boards.size) {
                         page = Page.LIVE
@@ -990,7 +1122,14 @@ class MainActivity : Activity() {
     }
 
     /** The pages this car has values for. */
-    private val boards get() = BOARDS.filter { (b, _) -> when (b) {
+    /** The page a tab opens. A second press on Link goes back to it from the field kit. */
+    private fun selectedPage(tab: Int) = when {
+        tab < boards.size -> Page.LIVE
+        tab == boards.size -> Page.DIAG
+        else -> Page.INFO
+    }
+
+    private val boards get() = if (car.generic) emptyList() else BOARDS.filter { (b, _) -> when (b) {
         Board.BATTERY -> car.modules != null || car.has(Pid.CELL_MAX, Pid.CELL_MIN)
         Board.DRIVE -> car.has(Pid.MOTOR_RPM)
         Board.TRIP -> car.has(Pid.CURRENT, Pid.PACK_V) && (car.has(Pid.SPEED) || car.has(Pid.MOTOR_RPM, Pid.ODOMETER))
@@ -1848,7 +1987,8 @@ class MainActivity : Activity() {
         return ScrollView(this).apply { addView(body) }
     }
 
-    private fun carText() = "${car.count(true)} values confirmed in a car, ${car.count(false)} not yet · " + when (session.identity) {
+    private fun carText() = if (car.generic) "No profile: no live values · Field kit finds what the car answers, Scan reads its codes"
+        else "${car.count(true)} values confirmed in a car, ${car.count(false)} not yet · " + when (session.identity) {
         Identity.ASKING -> "model not checked yet"
         Identity.SAME -> "the car says it is this model"
         Identity.OTHER -> "the car on the plug is another model"

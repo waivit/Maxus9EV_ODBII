@@ -58,8 +58,9 @@ object SafetyGate {
                 (b.size == 2 && b[1] == 0x0A)                     // UDS DTC reads
             0x01 -> b.size >= 2                                   // OBD current data
             0x09 -> b.size >= 2 && b[1] != 0x02                   // never the VIN
+            // Never the VIN (F190) or the serial number (F18C), alone or among others.
             0x22 -> b.size >= 3 && b.size % 2 == 1 &&
-                (1 until b.size step 2).none { b[it] == 0xF1 && b[it + 1] == 0x90 }
+                (1 until b.size step 2).none { b[it] == 0xF1 && (b[it + 1] == 0x90 || b[it + 1] == 0x8C) }
             else -> false
         }
     }

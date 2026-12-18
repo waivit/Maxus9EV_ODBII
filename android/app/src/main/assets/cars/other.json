@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "id": "other",
+  "name": "Other car",
+  "also": "no profile yet · field kit and scan only",
+  "generic": true,
+  "ecus": [
+    { "id": "7E0", "name": "System 7E0", "about": "Unknown" },
+    { "id": "7E1", "name": "System 7E1", "about": "Unknown" },
+    { "id": "7E2", "name": "System 7E2", "about": "Unknown" },
+    { "id": "7E3", "name": "System 7E3", "about": "Unknown" },
+    { "id": "7E4", "name": "System 7E4", "about": "Unknown" },
+    { "id": "7E5", "name": "System 7E5", "about": "Unknown" },
+    { "id": "7E6", "name": "System 7E6", "about": "Unknown" },
+    { "id": "7E7", "name": "System 7E7", "about": "Unknown" }
+  ]
+}

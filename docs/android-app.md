@@ -22,13 +22,15 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | – | BLE adapters (0.10.0) | at the car 2026-12-17: updated inside the app, the old Classic adapter still connects. BLE itself: pretend radio only (H16) |
 | – | Field kit, trial profile for the Aion V (0.11.0) | desk: pretend cars only (H17) |
 | – | Pages by use, 12 V details behind a button, fewer requests, new icon and dashboard look (0.12.0) | desk: pretend car only. Several values per request: test in Quick check (H18) |
+| – | Other car, found values on the screen, Watch (0.13.0) | desk: pretend cars only |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
 
 Versions 0.1.0 and 0.2.0 send **read requests only**. From 0.3.0 the app can also
 clear trouble codes, its only write. `SafetyGate.kt`, a port of `safety.c`, still
 refuses `04` and `14`. It allows two reads that `safety.c` does not: `19 04` and
 `19 06` for one given code. A VIN in any raw reply is masked, also when the frames
-cut it into pieces. See the exception below.
+cut it into pieces. From 0.13.0 it also refuses `22 F18C`, the serial number, alone or
+among other DIDs, as it refuses `22 F190`. See the exception below.
 
 ## Use
 1. Turn the ESP32 off. The ELM327 accepts one client at a time.

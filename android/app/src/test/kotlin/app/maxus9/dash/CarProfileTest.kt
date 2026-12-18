@@ -111,6 +111,22 @@ class CarProfileTest {
         refused("a path as id") { put("id", "../x") }
     }
 
+    @Test fun anOtherCarHasNoValuesAndNoModel() {
+        assertTrue(OTHER.generic); assertFalse(OTHER.trial)
+        assertTrue(Pid.values().none { it != Pid.OBD_12V && OTHER.has(it) })
+        assertEquals((0..7).map { "7E$it" }, OTHER.ecus.map { it.id })
+        assertNull(OTHER.recognises(Rig(DemoLink(), OTHER).elm))
+        assertFalse(MAXUS9.generic); assertFalse(AIONV.generic)
+        val o = JSONObject(java.io.File("src/main/assets/cars/other.json").readText())
+        for (k in listOf("values", "identify", "extras")) {
+            val bad = JSONObject(o.toString()).put(k, JSONObject(SMALL_CAR_TEXT).get(k.takeIf { it != "extras" } ?: "values"))
+            assertThrows(k, IllegalArgumentException::class.java) { CarProfile.parse(bad.toString()) }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            CarProfile.parse(JSONObject(o.toString()).put("ecus", org.json.JSONArray().put(JSONObject().put("id", "7DF").put("name", "x").put("about", "x"))).toString())
+        }
+    }
+
     private class Rig(val link: DemoLink, car: CarProfile) {
         var now = 0L
         val elm = Elm327(link, {}, { now }, { now += it }).also { it.init() }

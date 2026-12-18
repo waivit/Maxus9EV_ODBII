@@ -14,6 +14,24 @@ VIN-like text in a reply is masked.
 | **B Explore** | asks every system for every DID, likely ranges first, and notes which exist. Can be stopped and goes on from there next time | parked, for example while charging |
 | **C Drive log** | the live values, plus four uncertain or newly found addresses per round | start it before driving, stop it when parked |
 
+**Other car (from 0.13.0).** For a model without a profile, choose **Other car** in Link. It
+has no live pages. A runs as usual and ends with "3 of 5": the car answers, the app has no
+profile for it. B and C work as for any car, but B cannot see the speed, so it stops every 5
+minutes and asks for the tick again. **Forget the found list** empties the list of Other car,
+because the next car may be another one.
+
+## Found values and Watch (from 0.13.0)
+**Found values** lists what B found, by ECU: the DID, its length and its first 8 bytes (VIN-like
+text masked). Tap up to 4 and press **Watch**: the app asks for them once a second, about 240
+requests a minute, and shows for each the raw bytes, then the number unsigned, signed and ÷10,
+the lowest and highest seen and how often it changed. A value that just changed turns amber.
+**Add to the file** writes a note, for example what the dash shows, between the readings.
+
+Only DIDs from the list can be watched, so there is no field to type one, and never `F0xx` to
+`FFxx`. The live pages stop reading meanwhile. Leaving the page stops the watch and closes its
+file. The ways of reading a number are guesses side by side: which one is right, if any, is
+found by comparing with the dash.
+
 Type a note before each run: what the dash shows and what is switched on. Without it the
 numbers cannot be compared later.
 
@@ -41,18 +59,20 @@ dashboard with fewer requests. 3 is the most: with `22` that makes 7 bytes, all 
 frame holds, and an ELM327 cannot send a longer request.
 
 ## Files
-One per run, in `Download/EVDash`, named `<car>-<run>-<date>-<time>.jsonl`. **Share** sends it.
+One per run, in `Download/EVDash`, named `<car>-<run>-<date>-<time>.jsonl`. `<run>` is
+`check`, `explore`, `drive` or `watch`. **Share** sends it.
 One JSON object per line, so a file that was cut off is still readable. `t` is the time in ms.
 
 | `type` | Fields |
 | --- | --- |
-| `start` | `kit` (check, explore, drive), `car`, `app`, `at`, `note` |
+| `start` | `kit` (check, explore, drive, watch), `car`, `app`, `at`, `note` |
 | `adapter` | `cmd`, `raw`: AT commands |
 | `read` | `ecu`, `cmd`, `raw`: the reply as frames. `7EA 05 62 111A 0057` without spaces = `7E2` answers DID `111A` with `0057` |
 | `value` | `name`, `ecu`, `did`, `value`: decoded with the profile, `null` if it failed |
 | `several` | `ecu`, `dids`, `n`, `answered`: one request for several values (0.12.0). The reply is the `read` line before it |
 | `result` | `verdict`, `ecus` with names, `good`, `missing`, `protocol` |
-| `plan`, `block`, `pause` | progress of B. Refusals (`7F 22 31`) are left out and only counted per block |
+| `plan`, `block`, `pause` | progress of B. Refusals (`7F 22 31`) are left out and only counted per block. From 0.13.0 `block` has `dids`: `"DID:bytes:hex"` for each DID found, with the first 8 bytes |
+| `note` | `text`: a note added during Watch (0.13.0) |
 
 **Never commit these files.** The repo is public, and raw replies can hold things nobody
 has recognised yet. `captures/` is ignored by Git. Publish only single frames that you have

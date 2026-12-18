@@ -5,7 +5,10 @@ open class DemoLink : Link {
     private var out = ""
     private var header = ""
     private var tick = 0
-    private var parked = false                  // Diag is used with the car standing still
+    /** Diag is used with the car standing still. Tests may also park it. */
+    var parked = false
+    /** Answers one request for several DIDs (H18). Otherwise it refuses: incorrect length. */
+    var several = false
     private val codes = CODES.toMutableList()
     val sent = mutableListOf<String>()
 
@@ -39,8 +42,14 @@ open class DemoLink : Link {
             val group = cmd.drop(3).replace(" ", "")
             return if (codes.removeAll { group == "FFFFFF" || it.startsWith(group) }) "7EC0154" else "7EC037F1431"
         }
-        if (!cmd.startsWith("22 ")) return "NO DATA"
+        if (!cmd.startsWith("22 ") || header.isEmpty()) return "NO DATA"
         val did = cmd.drop(3).replace(" ", "")
+        if (did.length > 4) {
+            val rx = "%03X".format(header.toInt(16) + 8)
+            if (!several) return "${rx}037F2213"
+            val all = did.chunked(4).map { d -> d + ((if (header == "7E4") ccu(d) else data(d)) ?: return "${rx}037F2231") }
+            return frames(rx, "62" + all.joinToString(""))
+        }
         val data = (if (header == "7E4") ccu(did) else data(did)) ?: return "NO DATA"
         val rx = "%03X".format(header.toInt(16) + 8)
         return frames(rx, "62$did$data")

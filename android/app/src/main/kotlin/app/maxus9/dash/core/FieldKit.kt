@@ -74,6 +74,8 @@ class CheckResult(
     val good: List<Pid>, val missing: List<Pid>, val extras: Int,
     /** What the adapter found when the usual protocol was silent, or "". */
     val protocol: String,
+    /** ECU to how many DIDs were asked in one request, and whether all came back. H18. */
+    val several: Map<String, List<Pair<Int, Boolean>>> = emptyMap(),
 )
 
 /** A few minutes are enough to know where things stand: the adapter, the protocol, the ECUs, the values. */
@@ -98,7 +100,9 @@ class QuickCheck(private val elm: Elm327, private val car: CarProfile, private v
             for (p in Pid.values()) {
                 val at = car[p] ?: continue
                 step("Reading ${p.name}…")
-                val v = elm.read22(at.ecu, at.did)?.let(at::decode)
+                val d = elm.read22(at.ecu, at.did)
+                if (d != null) sizes.getOrPut(at.ecu) { LinkedHashMap() }[at.did] = d.size
+                val v = d?.let(at::decode)
                 out.mark("value", "name" to p.name, "ecu" to at.ecu, "did" to at.did, "value" to v)
                 (if (v == null) missing else good).add(p)
             }
@@ -108,6 +112,7 @@ class QuickCheck(private val elm: Elm327, private val car: CarProfile, private v
                 if (elm.answer(x.ecu, x.did)?.did == x.did) extras++
             }
         }
+        val several = if (ecus.isEmpty() || same == false) emptyMap() else several(step)
         val verdict = when {
             ecus.isEmpty() -> Verdict.SILENT
             same == false || same == null && good.isEmpty() -> Verdict.OTHER_CAR
@@ -116,7 +121,31 @@ class QuickCheck(private val elm: Elm327, private val car: CarProfile, private v
         }
         out.mark("result", "verdict" to verdict.name, "ecus" to JSONObject(ecus as Map<*, *>), "named" to same,
             "good" to good.joinToString(" "), "missing" to missing.joinToString(" "), "extras" to extras, "protocol" to protocol)
-        return CheckResult(verdict, ecus, good, missing, extras, protocol)
+        return CheckResult(verdict, ecus, good, missing, extras, protocol, several)
+    }
+
+    /** Length of each value that answered when asked alone, by ECU and DID. */
+    private val sizes = LinkedHashMap<String, LinkedHashMap<String, Int>>()
+
+    /**
+     * Asks each ECU for 2 and then 3 of its values in one request (H18). If the car takes
+     * that, a later version can read the dashboard with fewer requests. Reads only.
+     */
+    private fun several(step: (String) -> Unit): Map<String, List<Pair<Int, Boolean>>> {
+        val result = LinkedHashMap<String, List<Pair<Int, Boolean>>>()
+        for ((ecu, known) in sizes) {
+            val dids = known.entries.filterNot { it.key.startsWith("F1") }.map { it.key to it.value }
+            val tries = SEVERAL.filter { it <= dids.size }.map { n ->
+                step("Several values in one request: $ecu, $n…")
+                val ask = dids.take(n)
+                val text = elm.request(ecu, "22 " + ask.joinToString(" ") { "${it.first.take(2)} ${it.first.drop(2)}" })
+                val got = text?.let { Uds.parseMany(it, ask) }
+                out.mark("several", "ecu" to ecu, "dids" to ask.joinToString(" ") { it.first }, "n" to n, "answered" to (got != null))
+                n to (got != null)
+            }
+            if (tries.isNotEmpty()) result[ecu] = tries
+        }
+        return result
     }
 
     /** The adapter tries every protocol with the one question every car with OBD must answer. */
@@ -131,6 +160,8 @@ class QuickCheck(private val elm: Elm327, private val car: CarProfile, private v
 
     companion object {
         val ECUS = (0..7).map { "7E$it" }
+        /** 3 DIDs make 7 bytes, all one CAN frame can carry. [SafetyGate] refuses more. */
+        private val SEVERAL = listOf(2, 3)
     }
 }
 

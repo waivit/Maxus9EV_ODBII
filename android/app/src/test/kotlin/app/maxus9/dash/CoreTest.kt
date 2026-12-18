@@ -100,10 +100,11 @@ class CoreTest {
         assertEquals(s[Pid.PACK_V]!! * s[Pid.CURRENT]!! / 1000, s.powerKw!!, 1e-9)
         assertTrue(r.link.sent.all(SafetyGate::allowed))
         // Values must disappear, not freeze, once reading stops.
-        r.now += 6_000
+        // Each value may miss 2.5 of its reads: power is read at least every 5 s, the charge every 30 s.
+        r.now += 13_000
         assertNull(r.live.snapshot()[Pid.CURRENT]); assertNull(r.live.snapshot().powerKw)
         assertNotNull(r.live.snapshot()[Pid.SOC])
-        r.now += 30_000
+        r.now += 63_000
         assertNull(r.live.snapshot()[Pid.SOC])
         assertNull("an old copy must go stale too", s[Pid.SOC])
     }
@@ -121,7 +122,7 @@ class CoreTest {
         assertEquals(0x67, s.cellNumber(Pid.CELL_MAX)); assertEquals(0x25, s.cellNumber(Pid.CELL_MIN))
         assertTrue(MAXUS9.modules!!.dids.indices.all { s.module(it) != null })
         val (drive, d) = dids(Board.DRIVE, 3)
-        assertEquals(setOf("B043", "B042", "B402", "B401", "B480", "B405", "E101"), drive)
+        assertEquals("no torque", setOf("B043", "B042", "B402", "B480", "B405", "E101", "B046", "B056", "B057", "B023"), drive)
         assertEquals(1.0, d[Pid.REGEN]!!, 0.0); assertEquals(48.0, d[Pid.MOTOR_TEMP]!!, 0.0)
         assertEquals(68360.0, d[Pid.ODOMETER]!!, 0.0)
         assertEquals(trip, dids(Board.IDLE, 3).first); assertEquals(trip, dids(Board.TRIP, 3).first)

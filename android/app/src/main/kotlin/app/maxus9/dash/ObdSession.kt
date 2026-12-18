@@ -244,7 +244,8 @@ class ObdSession(
                 // The test board keeps watching: the adapter's own voltage still works.
                 val ended = SystemClock.elapsedRealtime()
                 val until = if (ok == 0 && !recording && (shown != Board.TEST || who == Identity.OTHER)) ended + 5000
-                    else maxOf(begun + LiveReader.roundMs(shown), ended + 50)
+                    // A drive log keeps the pace it had before the overview slowed down.
+                    else maxOf(begun + live.nextRoundMs(shown).let { if (recording) minOf(it, 2_000L) else it }, ended + 50)
                 while (job == null && board == shown) {
                     val left = until - SystemClock.elapsedRealtime()
                     if (left <= 0) break

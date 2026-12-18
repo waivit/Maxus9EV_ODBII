@@ -63,7 +63,7 @@ class FieldKitTest {
         assertEquals(1.4, s[Pid.CURRENT]!!, 1e-6); assertEquals(358.3, s[Pid.PACK_V]!!, 1e-6); assertEquals(87.0, s[Pid.SOC]!!, 0.0)
         assertEquals(3.194, s[Pid.CELL_MAX]!!, 1e-9); assertEquals(3.192, s[Pid.CELL_MIN]!!, 1e-9); assertEquals(2.0, s.spreadMv!!, 1e-6)
         assertEquals(31.0, s[Pid.TEMP_HI]!!, 0.0); assertEquals(23.0, s[Pid.TEMP_LO]!!, 0.0); assertEquals(62.0, s[Pid.MOTOR_TEMP]!!, 0.0)
-        assertEquals(13.2, s[Pid.AUX_12V]!!, 1e-9); assertEquals(0.0, s[Pid.MOTOR_RPM]!!, 0.0); assertEquals(0.0, s[Pid.TORQUE]!!, 0.0)
+        assertEquals(13.2, s[Pid.AUX_12V]!!, 1e-9); assertEquals(0.0, s[Pid.MOTOR_RPM]!!, 0.0); assertNull("torque is not shown", s[Pid.TORQUE])
         assertEquals(93.15, AIONV[Pid.SPEED]!!.decode(intArrayOf(0x48, 0xC6))!!, 0.05)
         assertEquals("the raw value is the dash value", 87, s.dashSoc!!.percent)
     }
@@ -130,6 +130,45 @@ class FieldKitTest {
         })
         assertEquals(2, r.check(AIONV).extras)
         assertTrue(r.lines.any { "BUFFER FULL" in it })
+    }
+
+    // ---- H18: several values in one request ----
+    @Test fun quickCheckAsksForSeveralValuesInOneRequest() {
+        val refused = Rig(DemoLink()).check(MAXUS9)
+        assertEquals(Verdict.COMPLETE, refused.verdict)
+        assertEquals(listOf(2 to false, 3 to false), refused.several["7E5"])
+
+        val taken = Rig(DemoLink().also { it.several = true })
+        val r = taken.check(MAXUS9)
+        assertEquals(Verdict.COMPLETE, r.verdict)
+        for (ecu in listOf("7E3", "7E4", "7E5")) assertEquals(ecu, listOf(2 to true, 3 to true), r.several[ecu])
+        assertTrue(taken.car.sent.contains("22 B0 43 B0 42"))
+        val marks = taken.json().filter { it.getString("type") == "several" }
+        assertEquals(6, marks.size); assertTrue(marks.all { it.getBoolean("answered") })
+
+        // Asked for 3, it answers 2: no for 3, still yes for 2.
+        val three = Rig(object : DemoLink() {
+            init { several = true }
+            override fun reply(cmd: String) = super.reply(if (cmd.length == 3 + 3 * 6 - 1) cmd.dropLast(6) else cmd)
+        }).check(MAXUS9)
+        assertEquals(listOf(2 to true, 3 to false), three.several["7E5"])
+
+        for (rig in listOf(taken)) {
+            assertTrue(rig.car.sent.all(SafetyGate::allowed))
+            assertTrue(rig.car.sent.none { "F1 90" in it || "F1 8C" in it })
+        }
+        assertTrue("another car is not asked", Rig(Car(systems, aion + ("7E2 F197" to hex("OTHERBMS")))).check(AIONV).several.isEmpty())
+    }
+
+    @Test fun aReplyWithSeveralValuesIsSplitByTheirLengths() {
+        val ask = listOf("B043" to 2, "B058" to 3)
+        val both = Uds.parseMany(frames("7ED", "62B0439C40B0580E8D67"), ask)
+        assertEquals(listOf("B043", "B058"), both?.keys?.toList())
+        assertArrayEquals(intArrayOf(0x0E, 0x8D, 0x67), both!!["B058"])
+        assertNull("one DID is missing", Uds.parseMany(frames("7ED", "62B0439C40"), ask))
+        assertNull("in another order", Uds.parseMany(frames("7ED", "62B0580E8D67B0439C40"), ask))
+        assertNull("something left over", Uds.parseMany(frames("7ED", "62B0439C40B0580E8D6700"), ask))
+        assertNull("a refusal", Uds.parseMany("7ED037F2213", ask))
     }
 
     @Test fun theVinIsNeitherAskedNorKept() {

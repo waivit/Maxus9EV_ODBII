@@ -21,6 +21,7 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | – | Car profiles, renamed EV Dash (0.9.0) | released with 0.10.0 |
 | – | BLE adapters (0.10.0) | at the car 2026-12-17: updated inside the app, the old Classic adapter still connects. BLE itself: pretend radio only (H16) |
 | – | Field kit, trial profile for the Aion V (0.11.0) | desk: pretend cars only (H17) |
+| – | Pages by use, 12 V details behind a button, fewer requests (0.12.0) | desk: pretend car only. Several values per request: test in Quick check (H18) |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
 
 Versions 0.1.0 and 0.2.0 send **read requests only**. From 0.3.0 the app can also
@@ -53,16 +54,17 @@ used before the app on 2026-12-16, when the link kept dropping. It is a suspect,
 not a proven cause.
 
 **Pages.** Tap a name at the bottom. Swiping left or right changes between the first
-five. The names changed in 0.8.0: Main is now Overview, Consumption is Energy, 12 V
-test is 12 V, Diag is Scan and Connection is Link.
+four. The names changed in 0.8.0: Main is now Overview, Consumption is Energy, 12 V
+test is 12 V, Diag is Scan and Connection is Link. From 0.12.0 the 12 V page is no tab:
+it opens with **12 V details** on Overview.
 
 | Page | Shows |
 | --- | --- |
-| Overview | power and SOC large, each with a bar; motor speed, current, pack voltage, battery temperature, cell spread, SOH, 12 V |
+| Overview | for a parked car: SOC and SOH large; odometer, HV insulation, battery temperature, cell spread, pack voltage, 12 V; power and how it splits, see below |
 | Battery | highest and lowest cell with their cell numbers, spread, and the 12 modules, see below |
-| Drive | power, motor speed, torque, motor temperature, regen level, odometer |
+| Drive | power with its split, motor speed and regen large; SOC, motor temperature, battery temperature, road speed, regen level |
 | Energy | kWh/100 km per 5 minutes, see below |
-| 12 V | see below |
+| 12 V details | opens from Overview, see below |
 | Scan | trouble codes, see below |
 | Link | choice of the ELM327 and the car, updates, latest commands, and the [field kit](field-kit.md) (from 0.11.0) |
 
@@ -80,7 +82,20 @@ connecting, the app asks the car for its model once:
 Choosing another car connects again and clears the values, the scan and the trip. The
 learned distance is kept per car.
 
-On Overview the power bar goes right for power out and left, in green, for regen or
+A `*` marks a value that was not confirmed in a car (from 0.12.0). A trial car does
+not get it, because none of its values are confirmed.
+
+**Where the power goes (from 0.12.0).** Overview and Drive split the power of the pack
+in two:
+- **12 V systems:** what the DC/DC gives the 12 V side (`7E4 B023`, unconfirmed, H13):
+  lights, fans, pumps, screens and the ECUs.
+- **Motor, A/C, heater:** the rest. The A/C compressor and the heater run on high
+  voltage, not through the DC/DC, and the car gives no value for them yet. So the rest
+  of a parked car is close to what heating or cooling takes, and while driving it is
+  the motor and the A/C together.
+- While power comes in (charging, regen) only the 12 V part is shown.
+
+On Drive the power bar goes right for power out and left, in green, for regen or
 charging (from 0.6.2). Its scale is fixed at −60 to 180 kW. Beyond that the bar is
 full, but the number stays right.
 
@@ -100,8 +115,9 @@ trip is stored.
   says "learning distance", and the bars so far are worked out afterwards.
 - A slice with less than 0.3 km shows `P` and its kWh. The chart ends at −30 and 60:
   a bar beyond that is cut off, its number is not.
-- Readings more than 5 s apart are left out. So nothing is counted during a code scan
-  or while another app is on the screen.
+- Readings more than 12 s apart are left out (5 s before 0.12.0, when no page waited
+  longer than 2 s). So nothing is counted during a code scan or while another app is
+  on the screen.
 
 **Battery modules.** Each module sends its lowest and highest cell voltage in one
 reply (note 18). The bar shows the difference between the two on a fixed scale of 0 to
@@ -111,27 +127,43 @@ the whole pack, so those bars moved without saying anything about a module. The
 difference can still grow under load. The values use the MG formulas, are **not
 confirmed on this car** (H7), and the screen says so.
 
-**How often the car is asked (from 0.8.2).** Every page reads what the trip needs:
-current, voltage and motor speed. The rest is read only as often as it changes, and
-the app waits between rounds. A page that opens reads its missing or old values at
-once. A value that was missed is asked again after about 3 s.
+**How often the car is asked (from 0.8.2, changed in 0.12.0).** Every page reads what
+the trip needs: current, voltage and motor speed. The rest is read only as often as it
+changes, and the app waits between rounds. A page that opens reads its missing or old
+values at once. A value that was missed is asked again after about 3 s.
 
 | Page | Trip values | Others |
 | --- | --- | --- |
-| Overview | 2 s | cells 16 s; SOC, SOH, 12 V and battery temperature 20 s |
+| Overview | 5 s, 2 s while the motor turns | DC/DC power 5 s; SOC, cells, battery temperature and 12 V 30 s; insulation 60 s; SOH 5 min |
 | Battery | 2 s | highest and lowest cell 6 s, modules 30 s |
-| Drive | 1 s | torque 1 s, regen level 2 s, motor temperature 10 s |
+| Drive | 1 s | regen level 2 s, DC/DC power 5 s, motor temperature 10 s, SOC and battery temperature 30 s |
 | Energy, Scan, Link | 2 s | |
-| 12 V | 2 s | 12 V values without a pause, to catch short dips |
+| 12 V details | 2 s | 12 V values without a pause, to catch short dips |
 
-The odometer is read every 3 s on Drive and 12 V and every 4 s elsewhere. That makes
-about 2 requests per second on Overview and 5 on Drive. Before 0.8.2 the app asked
-without a pause, as fast as the ELM327 answered.
+The odometer is read every 3 s on Drive and 12 V details, every 60 s on Overview while
+the car stands (4 s while the motor turns), and every 4 s elsewhere. Torque is no longer
+read (0.12.0): its unit is unknown, and the drive log can still record it.
 
-Torque follows driving, but its unit is unknown, so the raw number is shown.
+In each round the app reads one ECU after the other, starting with the one the ELM327
+is already set to, so it changes the address less often (0.12.0). A value counts as
+missing after 2.5 of its reads did not come, so SOH may be 12 minutes old.
 
-**12 V (from 0.6.0)** is for testing the findings in notes 17 and 18. Every value
-except the OBD one is **unconfirmed on this car** (H13–H15).
+Requests per minute on the pretend car, 0.11.0 → 0.12.0 (measured with the same
+simulation, not in a car):
+
+| Page | 0.11.0 | 0.12.0 |
+| --- | --- | --- |
+| Overview, car parked | 127 | 62 |
+| Overview, motor turning | 127 | 128 |
+| Drive | 296 | 254 |
+| Battery, Energy | 149, 105 | 149, 105 |
+
+Address changes (`ATSH`) fell from 60 to 24 per minute on Overview and from 120 to 72
+on Drive. Before 0.8.2 the app asked without a pause, as fast as the ELM327 answered.
+
+**12 V details (from 0.6.0, behind a button from 0.12.0)** is for testing the findings
+in notes 17 and 18. It reads only while it is open. Back or **‹ Overview** returns.
+Every value except the OBD one is **unconfirmed on this car** (H13–H15).
 - DC/DC output voltage, current, power, load, temperature and fault flags from the
   CCU. If volts × amps does not match the watts, the tile says so.
 - 12 V at three places: CCU, IMCU and the OBD plug (`ATRV`, measured by the ELM327),
@@ -140,7 +172,7 @@ except the OBD one is **unconfirmed on this car** (H13–H15).
 - The OBD voltage is read several times per round and also while the car is
   silent. A dip shorter than about a second can still be missed.
 - **Record CSV** writes one row per round to `Download/EVDash/` on the box (`Download/MAXUS9/` before 0.9.0). Leaving
-  the board or the app stops it. The file holds no VIN.
+  the page or the app stops it. The file holds no VIN.
 
 **Stop / Read** stops or starts reading (the button was called Start before 0.6.3). Stopping closes the Bluetooth link,
 so another app can use the ELM327, and lets the screen sleep. The choice is kept

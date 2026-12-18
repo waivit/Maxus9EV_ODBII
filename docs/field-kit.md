@@ -10,7 +10,7 @@ VIN-like text in a reply is masked.
 ## The three runs
 | | What it does | When |
 | --- | --- | --- |
-| **A Quick check** | adapter, protocol, names of the systems, every value of the profile and its uncertain addresses | first, parked, READY |
+| **A Quick check** | adapter, protocol, names of the systems, every value of the profile and its uncertain addresses. From 0.12.0 also several values in one request (H18) | first, parked, READY |
 | **B Explore** | asks every system for every DID, likely ranges first, and notes which exist. Can be stopped and goes on from there next time | parked, for example while charging |
 | **C Drive log** | the live values, plus four uncertain or newly found addresses per round | start it before driving, stop it when parked |
 
@@ -33,6 +33,13 @@ never explored.
 "Read" means the number is possible, not that it is right. Only a comparison in the car
 confirms a value.
 
+**Several values per request (from 0.12.0, H18).** At the end, A asks every system for 2
+and then 3 of its values in one request, for example `22 B0 43 B0 42`, and shows
+`Several values per request: 7E5 yes (2), no (3)`. "Yes" means every value came back, in
+order, as long as when it was asked alone. If a car says yes, a later version can read the
+dashboard with fewer requests. 3 is the most: with `22` that makes 7 bytes, all one CAN
+frame holds, and an ELM327 cannot send a longer request.
+
 ## Files
 One per run, in `Download/EVDash`, named `<car>-<run>-<date>-<time>.jsonl`. **Share** sends it.
 One JSON object per line, so a file that was cut off is still readable. `t` is the time in ms.
@@ -43,6 +50,7 @@ One JSON object per line, so a file that was cut off is still readable. `t` is t
 | `adapter` | `cmd`, `raw`: AT commands |
 | `read` | `ecu`, `cmd`, `raw`: the reply as frames. `7EA 05 62 111A 0057` without spaces = `7E2` answers DID `111A` with `0057` |
 | `value` | `name`, `ecu`, `did`, `value`: decoded with the profile, `null` if it failed |
+| `several` | `ecu`, `dids`, `n`, `answered`: one request for several values (0.12.0). The reply is the `read` line before it |
 | `result` | `verdict`, `ecus` with names, `good`, `missing`, `protocol` |
 | `plan`, `block`, `pause` | progress of B. Refusals (`7F 22 31`) are left out and only counted per block |
 

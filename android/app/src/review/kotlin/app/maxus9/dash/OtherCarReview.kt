@@ -38,11 +38,11 @@ class OtherCarReview {
         prefs.edit().putFloat("learnedKm", 50f).putFloat("learnedTurns", 225_000f).commit()
 
         assertEquals("maxus9", (field("car").get(a) as CarProfile).id)
-        assertEquals(7, tabs().childCount)
+        assertEquals(6, tabs().childCount)
         call("chooseCar", CarProfile::class.java, SMALL_CAR)
         assertEquals("testcar", prefs.getString("car", null))
         assertEquals("the distance learned with the first car stays", 50f, prefs.getFloat("learnedKm", 0f))
-        assertEquals(listOf("Overview", "Battery", "Drive", "Energy", "12 V", "Scan", "Link").filterNot { it in setOf("Battery", "Energy", "12 V") },
+        assertEquals(listOf("Overview", "Battery", "Drive", "Energy", "Scan", "Link").filterNot { it in setOf("Battery", "Energy") },
             (0 until tabs().childCount).map { texts(tabs().getChildAt(it)).single() })
 
         var now = 0L
@@ -59,7 +59,7 @@ class OtherCarReview {
         }
         save("overview")
         texts(root()).let { t ->
-            assertTrue("$t", "63 %" in t && "Health" in t && "98.0 %" in t)
+            assertTrue("$t", "63 %" in t && t.any { it.startsWith("HEALTH") } && "98.0 %" in t)
             for (no in listOf("Cell spread", "12 V battery", "Battery temp")) assertFalse(no, no in t)
         }
         tab("Drive"); save("drive")
@@ -76,7 +76,7 @@ class OtherCarReview {
 
         call("chooseCar", CarProfile::class.java, (field("cars").get(a) as List<*>).first { (it as CarProfile).id == "maxus9" }!!)
         assertNull("nothing of the other car is left", field("scan").get(a)); assertNull(field("snapshot").get(a))
-        assertEquals(7, tabs().childCount)
+        assertEquals(6, tabs().childCount)
         assertEquals(50.0, (field("scale").get(a) as TurnsPerKm).learnedKm, 0.0)
         controller.destroy()
     }

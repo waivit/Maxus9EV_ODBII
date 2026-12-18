@@ -76,6 +76,23 @@ object Uds {
         }
     }
 
+    /**
+     * Answer to one service 22 request for several DIDs, split by the length each one had
+     * when it was asked alone. Null unless every DID is there, in order, and nothing is left.
+     */
+    fun parseMany(raw: String, expected: List<Pair<String, Int>>, idLen: Int = 3): Map<String, IntArray>? {
+        val d = collect(raw, idLen).firstOrNull()?.data ?: return null
+        if (d.isEmpty() || d[0] != 0x62) return null
+        val out = LinkedHashMap<String, IntArray>()
+        var pos = 1
+        for ((did, len) in expected) {
+            if (pos + 2 + len > d.size || "%02X%02X".format(d[pos], d[pos + 1]) != did) return null
+            out[did] = d.copyOfRange(pos + 2, pos + 2 + len)
+            pos += 2 + len
+        }
+        return if (pos == d.size) out else null
+    }
+
     /** Two DTC bytes -> "P0A80" form. */
     fun dtc(hi: Int, lo: Int): String =
         "${"PCBU"[hi shr 6]}${(hi shr 4) and 3}%X%02X".format(hi and 0xF, lo)

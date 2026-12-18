@@ -63,7 +63,12 @@ class DashboardReview {
         put("statusColor", 0xff5de6bc.toInt())
         val report = StringBuilder("board,median_us,p95_us,bind_median_us,layout_passes\n")
         for ((i, board) in Board.values().withIndex()) {
-            if (board == Board.IDLE) page(1) else put("board", i)
+            // The 12 V board is a page behind a button on the overview, not a tab.
+            when (board) {
+                Board.IDLE -> page(1)
+                Board.TEST -> { page(4); put("board", 0) }
+                else -> put("board", i)
+            }
             build.invoke(a)
             check(session.board == board)
             val view = root()
@@ -157,12 +162,20 @@ class DashboardReview {
         build.invoke(a)
         save(16)
         // Exercise actual click listeners, including switching back to the same live board.
-        for (index in listOf(3, 0, 1, 2, 3, 4, 5, 6, 4, 0)) {
+        fun tab(index: Int) {
             val root = root() as ViewGroup
             val tabs = root.getChildAt(root.childCount - 1) as ViewGroup
             check(tabs.getChildAt(index).performClick())
-            check(session.board == Board.values().getOrElse(index) { Board.IDLE })
+            check(session.board == (if (index < 4) Board.values()[index] else Board.IDLE))
         }
+        fun views(v: View): List<View> = listOf(v) + if (v is ViewGroup) (0 until v.childCount).flatMap { views(v.getChildAt(it)) } else emptyList()
+        for (index in listOf(3, 0, 1, 2, 3, 4, 5, 4, 0)) tab(index)
+        check(views(root()).first { it is android.widget.Button && it.text == "12 V details ›" }.performClick())
+        check(session.board == Board.TEST)
+        tab(0)
+        check(views(root()).first { it is android.widget.Button && it.text == "12 V details ›" }.performClick())
+        check(views(root()).first { it is android.widget.Button && it.text == "‹ Overview" }.performClick())
+        check(session.board == Board.MAIN)
         File(dir, "$device.trace").writeText(trace.toString())
         val baseline = File(dir.parentFile, "before/$device.trace")
         if (dir.name != "before" && baseline.exists()) {

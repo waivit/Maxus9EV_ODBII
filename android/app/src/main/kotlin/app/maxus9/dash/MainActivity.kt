@@ -139,7 +139,7 @@ class MainActivity : Activity() {
     private var motorDial: MotorDial? = null
     private var cellSpread: SpreadBar? = null
     private var tripBars: Bars? = null
-    private var powerBar: Gauge? = null
+    private var drivePanel: DrivePanel? = null
     private var socBar: Gauge? = null
     private val moduleViews = mutableListOf<ModuleCell>()
     private var logView: TextView? = null
@@ -1096,7 +1096,7 @@ class MainActivity : Activity() {
         motorDial = null
         cellSpread = null
         tripBars = null
-        powerBar = null
+        drivePanel = null
         socBar = null
         tiles.clear()
         moduleViews.clear()
@@ -1271,9 +1271,7 @@ class MainActivity : Activity() {
         val first: LinearLayout
         val second: LinearLayout
         if (drive) {
-            first = tile(T_POWER, 126)
-            powerBar = Gauge(context, listOf(-60, 0, 60, 120, 180), BLUE, GREEN).also { first.addView(it) }
-            first.addView(flowView(false), LinearLayout.LayoutParams(-1, dp(if (tight()) 30 else 76)))
+            first = DrivePanel(context, car, star(Pid.DCDC_W), icons).also { drivePanel = it }
             second = column()
             motorDial = MotorDial(context, icons.get(DashIcons.MOTOR, BLUE), if (car.has(Pid.MOTOR_RPM)) "--" else NO_DATA).also { second.section(it, 1f) }
         } else {
@@ -1281,7 +1279,7 @@ class MainActivity : Activity() {
             second = tile(T_SOH, 112, "SOH" + star(Pid.SOH))
         }
         if (horizontal) {
-            primary.cell(first, 1.4f)
+            primary.cell(first, if (drive && roomy()) 1.86f else 1.4f)
             primary.addView(View(context).apply { setBackgroundColor(LINE) },
                 LinearLayout.LayoutParams(dp(1), -1).apply { dp(if (tight()) 10 else 24).let { setMargins(it, dp(20), it, dp(20)) } })
             primary.cell(second)
@@ -1290,39 +1288,52 @@ class MainActivity : Activity() {
             primary.section(second, 1f)
         }
         section(primary, when {
-            roomy() && horizontal -> if (drive) 3.1f else 2.65f
-            !horizontal -> if (drive) 2.75f else 2.1f
+            drive && horizontal -> if (roomy()) 4.25f else 3f
+            drive -> 4f
+            roomy() && horizontal -> 2.65f
+            !horizontal -> 2.1f
             else -> 1.5f
         })
-        val metrics = (if (drive) DRIVE_TILES else SMALL).map { (key, label) ->
-            val title = if (key == T_SOC && car.dashFit != null) "SOC · Est." else label
-            key to title + star(*NEEDS[key] ?: emptyArray())
+        val entries = when {
+            !drive -> SMALL
+            horizontal -> DRIVE_TILES
+            else -> DRIVE_PHONE_TILES
+        }
+        val metrics = entries.map { (key, label) ->
+            key to label + star(*NEEDS[key] ?: emptyArray())
         }
         rule()
-        val columns = if (roomy()) metrics.size else if (horizontal) (if (drive) 4 else 3) else 2
-        section(grid(metrics, columns, if (drive) 36 else 26), 1f)
+        val columns = when {
+            drive && !horizontal -> 2
+            drive || roomy() -> metrics.size
+            horizontal -> 3
+            else -> 2
+        }
+        section(grid(metrics, columns, if (drive && horizontal) 32 else 26), 1f)
         if (drive) {
-            if (star(Pid.DCDC_W).isNotEmpty()) addView(note(), LinearLayout.LayoutParams(-1, dp(17)))
+            if (star(Pid.DCDC_W).isNotEmpty()) {
+                addView(note("* 12 V reading & path unverified"), LinearLayout.LayoutParams(-1, dp(17)))
+            }
             return@apply
         }
         rule()
         section(powerRow(), if (horizontal) 1f else 0.95f)
     }
 
-    private fun note() = fitted(if (phone()) 12 else 14).apply {
-        text = "* Unconfirmed on ${car.name}"
+    private fun note(label: String = "* Unconfirmed on ${car.name}") = fitted(if (phone()) 12 else 14).apply {
+        text = label
         setTextColor(AMBER)
         gravity = Gravity.CENTER_VERTICAL or Gravity.END
     }
 
-    private fun flowView(total: Boolean) =
-        EnergyFlow(this, total, star(Pid.DCDC_W), car.has(Pid.CURRENT, Pid.PACK_V), car.has(Pid.DCDC_W)).also { flow = it }
+    private fun flowView() =
+        EnergyFlow(this, star(Pid.DCDC_W), car.has(Pid.CURRENT, Pid.PACK_V), car.has(Pid.DCDC_W)).also { flow = it }
 
     /** Where the energy goes, and the button to the 12 V details. */
     private fun powerRow() = column().apply {
         val details = button("12 V details ›") { page = Page.DETAIL; build() }
         if (phone() && !tight()) {
-            section(flowView(true), 1f)
+            section(flowView(), 1f)
             addView(LinearLayout(context).apply {
                 gravity = Gravity.CENTER_VERTICAL or Gravity.END
                 if (star(Pid.DCDC_W).isNotEmpty()) cell(note().apply { gravity = Gravity.CENTER_VERTICAL })
@@ -1331,7 +1342,7 @@ class MainActivity : Activity() {
             return@apply
         }
         val row = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
-        row.cell(flowView(true))
+        row.cell(flowView())
         val side = column().apply { gravity = Gravity.CENTER_VERTICAL or Gravity.END }
         side.addView(details)
         val noted = star(Pid.DCDC_W).isNotEmpty()
@@ -1612,7 +1623,9 @@ class MainActivity : Activity() {
         if (dash && key == T_SPREAD) cellSpread = SpreadBar(context).also {
             addView(it, LinearLayout.LayoutParams(dp(112), dp(4)))
         }
-        tiles[key] = Tile(name as? TextView, value)
+        // Unsupported Drive slots stay visible. Only register live values for snapshot updates.
+        if (session.board == Board.DRIVE && !known(key)) value.show(NO_DATA, MUTED, "")
+        else tiles[key] = Tile(name as? TextView, value)
     }
 
     private fun TextView.update(label: CharSequence, tint: Int = currentTextColor) {
@@ -1637,38 +1650,15 @@ class MainActivity : Activity() {
             }
             else -> Unit
         }
-        val kw = s?.powerKw
-        val rpm = s?.get(Pid.MOTOR_RPM)
-        val caption = when {
-            kw == null || abs(kw) < 0.05 -> "Power"
-            kw > 0 -> if (session.board == Board.MAIN) "↗  Power" else "↗  Power out"
-            rpm == null -> "↙  Power in"
-            abs(rpm) > 5 -> "↙  Regen"
-            else -> "↙  Charging"
-        }
-        val incoming = kw != null && kw <= -0.05
-        tiles[T_POWER]?.name?.update(caption, if (incoming) GREEN else BLUE)
-        metric(T_POWER, kw, if (incoming) GREEN else Color.WHITE, " kW") {
-            if (abs(it) < 0.05) "0.0" else "%.1f".fmt(it).replace('-', '−')
-        }
-        powerBar?.value = kw
-        flow?.show(Flow.of(s))
-        val raw = s?.get(Pid.SOC)
-        if (lastSoc != raw || raw == null) {
-            lastSoc = raw
-            val soc = s?.dashSoc
-            set(T_SOC, soc?.let { (if (it.compared) "" else "~") + it.percent }, units = " %")
-            if (session.board == Board.MAIN) tiles[T_SOC]?.name?.update(if (car.dashFit == null) "Battery" else "Battery · Est." + (soc?.let { "        Raw %.1f %%".fmt(it.raw) } ?: ""))
-            socBar?.value = soc?.percent?.toDouble()
-        }
         val temperatures = s?.temps
         if (temperatures != lastTemps || temperatures == null) {
             lastTemps = temperatures
             set(T_TEMP, temperatures?.let { (lo, hi) -> "%.1f–%.1f".fmt(lo, hi) }, units = " °C")
         }
         if (session.board == Board.DRIVE) {
-            motorDial?.show(rpm)
-            metric(T_SPEED, s?.get(Pid.SPEED)) { "%.0f km/h".fmt(it) }
+            drivePanel?.show(s)
+            motorDial?.show(s?.get(Pid.MOTOR_RPM))
+            metric(T_SPEED, s?.get(Pid.SPEED), units = " km/h") { "%.0f".fmt(it) }
             metric(T_MOTOR_TEMP, s?.get(Pid.MOTOR_TEMP), units = " °C") { "%.0f".fmt(it) }
             val level = s?.get(Pid.REGEN)?.toInt()
             if (lastRegen != level || level == null) {
@@ -1679,6 +1669,15 @@ class MainActivity : Activity() {
                 set(T_REGEN, label, GREEN)
             }
             return
+        }
+        flow?.show(Flow.of(s))
+        val raw = s?.get(Pid.SOC)
+        if (lastSoc != raw || raw == null) {
+            lastSoc = raw
+            val soc = s?.dashSoc
+            set(T_SOC, soc?.let { (if (it.compared) "" else "~") + it.percent }, units = " %")
+            tiles[T_SOC]?.name?.update(if (car.dashFit == null) "Battery" else "Battery · Est." + (soc?.let { "        Raw %.1f %%".fmt(it.raw) } ?: ""))
+            socBar?.value = soc?.percent?.toDouble()
         }
         metric(T_SOH, s?.get(Pid.SOH), units = " %") { "%.1f".fmt(it) }
         metric(T_ODO, s?.get(Pid.ODOMETER), units = " km") { "%,.0f".fmt(it) }
@@ -2182,7 +2181,6 @@ class MainActivity : Activity() {
         const val HOLD = "Hold for 2 seconds to clear"
         const val INTRO = "Trouble codes are read only when you press Scan · use it while parked · " +
             "nothing is cleared without your confirmation"
-        const val T_POWER = "Power"
         const val T_SOC = "Charge"
         const val T_VOLT = "Pack voltage"
         const val T_TEMP = "Battery temperature"
@@ -2198,8 +2196,12 @@ class MainActivity : Activity() {
         const val T_REGEN = "Regen level"
         const val T_ODO = "Odometer"
         const val T_SPEED = "Road speed"
-        val DRIVE_TILES = listOf(T_SOC to "SOC", T_MOTOR_TEMP to "Motor temp", T_TEMP to "Batt. temp",
-            T_SPEED to "Speed", T_REGEN to "Regen")
+        private val speedTile = T_SPEED to "Speed"
+        private val regenTile = T_REGEN to "Regen"
+        private val batteryTempTile = T_TEMP to "Batt. temp"
+        private val motorTempTile = T_MOTOR_TEMP to "Motor temp"
+        val DRIVE_TILES = listOf(speedTile, batteryTempTile, motorTempTile, regenTile)
+        val DRIVE_PHONE_TILES = listOf(speedTile, regenTile, batteryTempTile, motorTempTile)
         const val T_DCDC_V = "DC-DC output"
         const val T_DCDC_A = "DC-DC current"
         const val T_DCDC_W = "DC-DC power"
@@ -2221,7 +2223,7 @@ class MainActivity : Activity() {
             T_ODO to arrayOf(Pid.ODOMETER), T_SPEED to arrayOf(Pid.SPEED), T_REGEN to arrayOf(Pid.REGEN),
             T_DCDC_A to arrayOf(Pid.DCDC_A), T_DCDC_W to arrayOf(Pid.DCDC_W),
             T_LOAD to arrayOf(Pid.DCDC_LOAD, Pid.DCDC_TEMP), T_FLAGS to arrayOf(Pid.DCDC_FLAGS),
-            T_INSULATION to arrayOf(Pid.INSULATION), T_POWER to arrayOf(Pid.CURRENT, Pid.PACK_V), T_VOLT to arrayOf(Pid.PACK_V),
+            T_INSULATION to arrayOf(Pid.INSULATION), T_VOLT to arrayOf(Pid.PACK_V),
             T_CELL_MAX to arrayOf(Pid.CELL_MAX), T_CELL_MIN to arrayOf(Pid.CELL_MIN), T_DCDC_V to arrayOf(Pid.DCDC_V),
             T_IMCU_V to arrayOf(Pid.IMCU_12V), T_OBD_V to arrayOf(Pid.OBD_12V), T_DROP to arrayOf(Pid.DCDC_V, Pid.IMCU_12V))
         const val LOW_V = 9.0

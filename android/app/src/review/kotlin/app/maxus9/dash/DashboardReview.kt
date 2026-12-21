@@ -119,6 +119,11 @@ class DashboardReview {
                     samples[Pid.SOC] = Reading(if (j == 2) 75.2 else 68.2, now, null)
                     bind.invoke(a, Snapshot(samples, emptyMap(), { now }, car.dashFit))
                     save(j + 1)
+                    // Driving, regen, charging: the pack feeds the 12 V side for sure only in the first.
+                    val flow = checkNotNull(field("flow").get(a)) as EnergyFlow
+                    val arrow = flow.javaClass.getDeclaredField("auxFlows").apply { isAccessible = true }.getBoolean(flow)
+                    check(arrow == (j == 0)) { "12 V arrow in state $j" }
+                    check(Regex("12 V \\* 0\\.\\d kW").containsMatchIn(flow.contentDescription)) { flow.contentDescription }
                 }
             }
         }

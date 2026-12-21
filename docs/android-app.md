@@ -25,6 +25,7 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | – | Other car, found values on the screen, Watch (0.13.0) | desk: pretend cars only |
 | – | Standard OBD: field kit run D, Keep reading (0.14.0) | desk: pretend cars only (H19) |
 | – | BLE comes back by itself, Settings, Developer mode, same pages for every car, energy flow, bars of 1, 5 or 10 minutes (0.15.0) | desk: pretend cars only. Coming back over BLE: car pending (H20) |
+| – | New Drive page: moving energy flow, pack current, the same four readings for every car (0.16.0) | desk: pretend cars only. How smooth it is on the box: not seen yet |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
 
 Versions 0.1.0 and 0.2.0 send **read requests only**. From 0.3.0 the app can also
@@ -72,7 +73,7 @@ a narrow screen) and Link is Settings. A dot on the gear means there is an updat
 | --- | --- |
 | Overview | for a parked car: SOC and SOH large; odometer, HV insulation, battery temperature, cell spread, pack voltage, 12 V; the energy flow, see below |
 | Battery | highest and lowest cell with their cell numbers, spread, and the 12 modules, see below |
-| Drive | power, the energy flow and a motor speed dial large; SOC, motor temperature, battery temperature, road speed, regen level |
+| Drive | net pack power and current, SOC inside the energy flow diagram, motor speed dial, road speed, battery and motor temperatures, regen level |
 | Energy cons. | kWh/100 km in bars of 1, 5 or 10 minutes, see below |
 | 12 V details | opens from Overview, see below |
 | Scan | trouble codes, see below |
@@ -82,7 +83,7 @@ a narrow screen) and Link is Settings. A dot on the gear means there is an updat
 [`car-profiles.md`](car-profiles.md). The car is chosen in **Settings**, and the MAXUS 9 is the
 first choice. A car nobody has checked yet says **trial** in amber on every page: the Aion V
 (from 0.11.0, [note 20](findings/20-aion-v-sources.md)). Every
-car has the same pages and tiles (from 0.15.0): **No data** means that the profile does not
+car has the same pages (from 0.15.0): **No data** means that the profile does not
 say where to read the value, `--` that the car gives no answer right now. After connecting, the app asks the car for its model once:
 - **Same model:** it reads as usual.
 - **Another model:** it reads and shows nothing, because the same address can mean
@@ -102,24 +103,41 @@ small symbol and short names. The motor speed dial is full at 10,000 rpm: a disp
 scale, not the motor's limit. The number keeps its sign.
 
 **Energy flow (from 0.15.0).** Overview and Drive show as a picture where the power of the
-pack goes. The arrows give the direction and stand still, so the box draws only when a
-number changes.
+pack goes. Overview uses fixed arrows. From 0.16.0 Drive has its own picture: it also
+moves dots along the active lines, about 16 times per second. Only the connecting strip
+animates. It stops when hidden, when system animations are disabled, or when pack power is
+missing or near zero. Motion never triggers a diagnostic request.
 
 | State | Condition | Shown |
 | --- | --- | --- |
 | Driving | power out, motor turns | pack → wheel and fan, one number **Drive + HVAC**; pack → 12 V |
 | Standing | power out, motor still | pack → fan, **HVAC + other**; pack → 12 V |
-| Regen | power in, motor turns | wheel → pack, green |
+| Regen | power in, motor turns | motor → pack in green, with a possible 12 V branch on Drive |
 | Charging | power in, motor still | plug → pack, green |
 
 - **12 V** is what the DC/DC gives the 12 V side (`7E4 B023`, unconfirmed, H13):
   lights, fans, pumps, screens and the ECUs.
+- On Drive, negative kW and A show net input at the high-voltage battery. During
+  regen the green line runs from the motor to the battery. A dashed blue branch
+  at the junction illustrates a possible path to 12 V when the latest valid DC/DC
+  reading is at least 0.05 kW. The reading is sampled separately and cannot tell
+  how much came from the motor. It is never subtracted from net input. The branch
+  is absent during charging and when the source or DC/DC output is unknown.
+- On Overview the 12 V side has an arrow only while power leaves the pack (from 0.16.0).
+  While power comes in it shows just its number: that source may feed it, not the pack.
 - **The motor and the A/C are one number while driving.** The A/C compressor and the
   heater run on high voltage, not through the DC/DC, and the car gives no value for them
   yet, so the app does not guess a split. With regen and charging the number is what
   reaches the pack.
-- A car without the 12 V value shows "Drive + HVAC + 12 V" as one number.
-- Values not confirmed in the car say so in amber: "* Unconfirmed on" and the car's name.
+- Without a DC/DC power channel, Drive labels total outgoing power "All loads"
+  and keeps the 12 V slot visible with "No data". Overview labels the total
+  "Drive + HVAC + 12 V". Amber notes identify unverified readings.
+
+**Drive (from 0.16.0)** keeps all four lower readings in place across car profiles. Box shows Speed,
+Batt. temp, Motor temp and Regen in one row. Phone shows Speed and Regen above
+the two temperatures. "No data" means the profile lacks the channel. "--" means
+a supported channel is waiting for a fresh reading. Zero is a valid reading.
+These displays reuse the existing snapshot and do not change the polling schedule.
 
 On Drive the power bar goes right for power out and left, in green, for regen or
 charging (from 0.6.2). Its scale is fixed at −60 to 180 kW. Beyond that the bar is

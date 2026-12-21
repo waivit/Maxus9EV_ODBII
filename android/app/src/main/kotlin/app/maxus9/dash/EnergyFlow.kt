@@ -11,13 +11,12 @@ import app.maxus9.dash.core.Flow.Kind
 import java.util.Locale
 
 /**
- * The energy flow as a picture: what drives or charges the car on the left, the pack in the
- * middle, the 12 V side on the right. Arrows only show the direction and do not move, so the
- * screen is drawn again only when a number changes. [total] writes the power at the pack too.
+ * The energy flow on the overview: what drives or charges the car on the left, the pack with
+ * its power in the middle, the 12 V side on the right. Arrows only show the direction and do
+ * not move, so the screen is drawn again only when a number changes. Drive has [DrivePanel].
  */
 internal class EnergyFlow(
-    context: Context, private val total: Boolean, private val star: String,
-    private val hasPower: Boolean, private val hasAux: Boolean,
+    context: Context, private val star: String, private val hasPower: Boolean, private val hasAux: Boolean,
 ) : View(context) {
     private val dp = resources.displayMetrics.density
     private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -30,7 +29,8 @@ internal class EnergyFlow(
     private var middle = ""
     private var right = ""
     private var caption = ""
-    private var auxFlows = false
+    private var auxOn = false                    // the 12 V side gets something
+    private var auxFlows = false                 // and it comes from the pack
 
     init { show(null) }
 
@@ -51,8 +51,10 @@ internal class EnergyFlow(
             else -> "Drive + HVAC"
         } + if (!hasAux && !incoming && hasPower) " + 12 V" else ""
         val on = (f?.aux ?: 0.0) >= Flow.NOTHING
-        if (k == kind && side == left && aux == right && all == middle && name == caption && on == auxFlows && contentDescription != null) return
-        kind = k; left = side; right = aux; middle = all; caption = name; auxFlows = on
+        if (k == kind && side == left && aux == right && all == middle && name == caption && on == auxOn && contentDescription != null) return
+        kind = k; left = side; right = aux; middle = all; caption = name; auxOn = on
+        // While power comes in, the 12 V side may be fed by that source and not by the pack.
+        auxFlows = on && !incoming
         contentDescription = "Energy flow: battery $all, $name $side, 12 V$star $aux"
         invalidate()
     }
@@ -98,20 +100,18 @@ internal class EnergyFlow(
         val h = height.toFloat()
         val w = minOf(width.toFloat(), 620 * dp)
         val x0 = (width - w) / 2
-        // Names under the pictures only where there is room for them.
         val small = minOf(13 * dp, h * .2f)
-        val named = h >= 58 * dp
-        val area = if (named) h - small * 1.35f else h
+        val area = h - small * 1.35f
         val r = minOf(area * .46f, w * .06f, 30 * dp)
         // Picture and name stay together, in the middle of a tall view.
-        val y = if (named) (h - small * 1.45f) / 2 else area / 2
+        val y = (h - small * 1.45f) / 2
         val big = minOf(19 * dp, area * .36f, w * .045f)
 
         val incoming = kind == Kind.REGEN || kind == Kind.CHARGING || kind == Kind.INCOMING
         val moving = kind == Kind.DRIVING || kind == Kind.REGEN
         val tint = if (incoming) Palette.GREEN else Palette.BLUE
         val pack = x0 + w * .56f
-        val aux = x0 + w - r - 2 * dp - if (named) w * .03f else 0f
+        val aux = x0 + w - r - 2 * dp - w * .03f
         val first = x0 + r + 2 * dp
         val second = first + r * 2.25f
 
@@ -123,7 +123,7 @@ internal class EnergyFlow(
             node(c, DashIcons.FAN, second, y, r, if (kind == Kind.DRIVING || kind == Kind.STANDING) tint else Palette.LINE)
         }
         node(c, 1, pack, y, r, if (incoming) Palette.GREEN else if (hasPower) Palette.BLUE else Palette.LINE)
-        node(c, DashIcons.AUX, aux, y, r, if (auxFlows) Palette.BLUE else Palette.LINE)
+        node(c, DashIcons.AUX, aux, y, r, if (auxOn) Palette.BLUE else Palette.LINE)
 
         val gap = r + 5 * dp
         val under = y + minOf(big * .85f, area * .3f)
@@ -134,13 +134,12 @@ internal class EnergyFlow(
         val over = y - big * .05f
         text(c, left, (a + b) / 2, over, big, if (incoming) Palette.GREEN else shade(left), b - a, true)
         text(c, right, (pack + aux) / 2, over, big, shade(right), aux - pack - 2 * gap, true)
-        if (!named) return
         val base = minOf(y + r + small * 1.15f, h - small * .3f)
         val centre = if (kind == Kind.CHARGING || kind == Kind.INCOMING) second else (first + second) / 2
         pen.textSize = small; pen.isFakeBoldText = false
         val half = minOf(pen.measureText(caption), w * .3f) / 2
         text(c, caption, maxOf(centre, x0 + half), base, small, Palette.MUTED, w * .3f)
-        text(c, if (total && hasPower) "Battery $middle" else "Battery", pack, base, small, Palette.MUTED, w * .3f)
+        text(c, if (hasPower) "Battery $middle" else "Battery", pack, base, small, Palette.MUTED, w * .3f)
         text(c, "12 V$star", aux, base, small, Palette.MUTED, 2 * (x0 + w - aux))
     }
 }

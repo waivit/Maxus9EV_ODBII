@@ -77,6 +77,7 @@ internal class DashIcons(private val context: Context) {
         const val PLUG = 20
         /** The gear with a dot: there is an update. */
         const val GEAR_NEWS = 21
+        const val DC = 22
 
         /** On a field of 24 x 24 around 0, to be drawn as a line. */
         fun icon(index: Int) = Path().apply {
@@ -114,6 +115,10 @@ internal class DashIcons(private val context: Context) {
                 PLUG -> {
                     stroke(-4,-10,-4,-4); stroke(4,-10,4,-4); stroke(-7,-4,7,-4)
                     moveTo(-6f,-4f); lineTo(-6f,0f); cubicTo(-6f,8f,6f,8f,6f,0f); lineTo(6f,-4f); stroke(0,6,0,11)
+                }
+                DC -> {
+                    addRect(-10f, -7f, 10f, 7f, Path.Direction.CW)
+                    stroke(-10,7,10,-7); stroke(-7,-3,-3,-3); stroke(-5,-5,-5,-1); stroke(3,3,7,3)
                 }
                 7 -> stroke(-11,6,-5,-6,0,6,5,-6,11,6)
                 HEART -> {

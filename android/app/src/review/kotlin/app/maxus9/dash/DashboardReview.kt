@@ -132,6 +132,24 @@ class DashboardReview {
         put("trip", history)
         page(0)
         put("board", 3)
+        // One bar width after the other, then the empty chart.
+        for ((name, minutes) in listOf("1m" to 1, "10m" to 10)) {
+            put("barMinutes", minutes); build.invoke(a); render(root())
+            File(dir, "$device-energy-$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+        put("barMinutes", 5)
+        // A long trip: more bars than fit, with long labels.
+        val long = Trip(TurnsPerKm(50.0, 225_000.0))
+        for (second in 0..9100) long.add(second * 1000L, 14.0 + second / 700, 5500.0)
+        put("trip", long); build.invoke(a)
+        fun boxes(v: View): List<android.widget.CheckBox> = if (v is ViewGroup) (0 until v.childCount).flatMap { boxes(v.getChildAt(it)) } else listOfNotNull(v as? android.widget.CheckBox)
+        check(boxes(root()).single().isChecked) { "auto reset is on unless the user turns it off" }
+        boxes(root()).single().jumpDrawablesToCurrentState()
+        render(root())
+        File(dir, "$device-energy-long.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        put("trip", Trip(TurnsPerKm(50.0, 225_000.0))); build.invoke(a); render(root())
+        File(dir, "$device-energy-empty.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        put("trip", history)
         build.invoke(a)
         save(6)
         page(1)
@@ -175,7 +193,7 @@ class DashboardReview {
         for (cmd in link.sent.takeLast(10)) {
             cls.getDeclaredMethod("addLog", String::class.java).apply { isAccessible = true }.invoke(a, cmd)
         }
-        put("statusText", "Bluetooth is not allowed yet · open Link")
+        put("statusText", "Bluetooth is not allowed yet · open Settings")
         page(2)
         build.invoke(a)
         save(16)

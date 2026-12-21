@@ -12,13 +12,13 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /** The arc shows magnitude on a display scale, not a redline. The number retains its sign. */
-internal class MotorDial(context: Context, private val motor: Drawable) : View(context) {
+internal class MotorDial(context: Context, private val motor: Drawable, private val none: String = "--") : View(context) {
     private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val bounds = RectF()
     private var face: Bitmap? = null
     private var radius = 0f
     private var last: Double? = null
-    private var text = "--"
+    private var text = none
     private var fraction = 0f
     private val formatter = java.text.DecimalFormat("#,##0", java.text.DecimalFormatSymbols(java.util.Locale.US)).apply {
         roundingMode = java.math.RoundingMode.HALF_UP
@@ -27,7 +27,7 @@ internal class MotorDial(context: Context, private val motor: Drawable) : View(c
     fun show(rpm: Double?) {
         if (last == rpm) return
         last = rpm
-        text = rpm?.let { formatter.format(it) } ?: "--"
+        text = rpm?.let { formatter.format(it) } ?: none
         fraction = (abs(rpm ?: 0.0) / 10_000).coerceAtMost(1.0).toFloat()
         contentDescription = "Motor $text rpm"
         invalidate()
@@ -85,7 +85,7 @@ internal class MotorDial(context: Context, private val motor: Drawable) : View(c
         }
         pen.style = Paint.Style.FILL
         pen.color = if (last == null) Palette.MUTED else android.graphics.Color.WHITE
-        pen.textSize = radius * (if (text.length >= 7) .39f else .49f)
+        pen.textSize = radius * (if (last == null && none.length > 2) .3f else if (text.length >= 7) .39f else .49f)
         c.drawText(text, bounds.centerX(), bounds.centerY() + radius*.21f, pen)
     }
 }

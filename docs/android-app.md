@@ -19,11 +19,12 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | – | Consumption per 5 minutes (0.7.0) | driven 2026-12-17: close to the car's own figure, judged by eye |
 | – | New look (0.8.0), fewer requests and steady module bars (0.8.2) | 0.8.0: Overview seen on the box 2026-12-17. 0.8.2: desk only |
 | – | Car profiles, renamed EV Dash (0.9.0) | released with 0.10.0 |
-| – | BLE adapters (0.10.0) | at the car 2026-12-17: updated inside the app, the old Classic adapter still connects. BLE itself: pretend radio only (H16) |
+| – | BLE adapters (0.10.0) | at the car 2026-12-17: updated inside the app, the old Classic adapter still connects. BLE used in the car with 0.12.0: it reads, but did not come back after the car was off (H16) |
 | – | Field kit, trial profile for the Aion V (0.11.0) | desk: pretend cars only (H17) |
 | – | Pages by use, 12 V details behind a button, fewer requests, new icon and dashboard look (0.12.0) | desk: pretend car only. Several values per request: test in Quick check (H18) |
 | – | Other car, found values on the screen, Watch (0.13.0) | desk: pretend cars only |
 | – | Standard OBD: field kit run D, Keep reading (0.14.0) | desk: pretend cars only (H19) |
+| – | BLE comes back by itself, Settings, Developer mode, same pages for every car, energy flow, bars of 1, 5 or 10 minutes (0.15.0) | desk: pretend cars only. Coming back over BLE: car pending (H20) |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
 
 Versions 0.1.0 and 0.2.0 send **read requests only**. From 0.3.0 the app can also
@@ -37,17 +38,22 @@ among other DIDs, as it refuses `22 F190`. See the exception below.
 1. Turn the ESP32 off. The ELM327 accepts one client at a time.
 2. Pair the ELM327 in the box's Bluetooth settings (PIN 1234).
 3. Open the app and allow Bluetooth. It picks the paired device whose name
-   looks like an OBD adapter. Otherwise choose it under **Link**.
+   looks like an OBD adapter. Otherwise choose it under **Settings**.
 4. Set the car to READY.
 
 **BLE adapters (from 0.10.0).** An adapter that cannot be paired in the system settings is
-probably BLE only: **Link → Find BLE adapters**, then tap it. If it can do both, pair it as
+probably BLE only: **Settings → Find BLE adapters**, then tap it. If it can do both, pair it as
 in step 2.
 - The search runs for 10 seconds and only when the button is pressed. Android 12 and later
   ask for "nearby devices". Android 11 and older call it location, and it must be switched
   on. The app never reads the position.
 - A BLE adapter is never used before it was tapped. Its name alone is not enough.
-- If the app says it does not know the adapter, the Link page lists its services. Nothing
+- **Coming back (from 0.15.0).** Before each connection the app looks up to 8 seconds for the
+  adapter you tapped, then tries again every 5 to 10 seconds. Earlier versions used only its
+  saved address, and after the car had been off they could not find it until the search
+  button was pressed. If only another device with the same name is near, the app does not
+  use it and asks you to choose again.
+- If the app says it does not know the adapter, the Settings page lists its services. Nothing
   was sent to it. See [note 19](findings/19-ble-adapters.md).
 - **The app cannot keep others off the adapter.** Anyone with an OBD app may be able to
   connect while yours is closed. Unplug the adapter when you leave the car.
@@ -59,31 +65,33 @@ not a proven cause.
 **Pages.** Tap a name at the bottom. Swiping left or right changes between the first
 four. The names changed in 0.8.0: Main is now Overview, Consumption is Energy, 12 V
 test is 12 V, Diag is Scan and Connection is Link. From 0.12.0 the 12 V page is no tab:
-it opens with **12 V details** on Overview.
+it opens with **12 V details** on Overview. From 0.15.0 Energy is Energy cons. ("Cons." on
+a narrow screen) and Link is Settings. A dot on the gear means there is an update.
 
 | Page | Shows |
 | --- | --- |
-| Overview | for a parked car: SOC and SOH large; odometer, HV insulation, battery temperature, cell spread, pack voltage, 12 V; power and how it splits, see below |
+| Overview | for a parked car: SOC and SOH large; odometer, HV insulation, battery temperature, cell spread, pack voltage, 12 V; the energy flow, see below |
 | Battery | highest and lowest cell with their cell numbers, spread, and the 12 modules, see below |
-| Drive | power with its split and a motor speed dial large; SOC, motor temperature, battery temperature, road speed, regen level |
-| Energy | kWh/100 km per 5 minutes, see below |
+| Drive | power, the energy flow and a motor speed dial large; SOC, motor temperature, battery temperature, road speed, regen level |
+| Energy cons. | kWh/100 km in bars of 1, 5 or 10 minutes, see below |
 | 12 V details | opens from Overview, see below |
 | Scan | trouble codes, see below |
-| Link | choice of the ELM327 and the car, updates, latest commands, and the [field kit](field-kit.md) (from 0.11.0) |
+| Settings | choice of the ELM327 and the car, updates, and the hidden [Developer mode](field-kit.md) |
 
 **The car (from 0.9.0).** What the app knows about a car is in one file, see
-[`car-profiles.md`](car-profiles.md). The car is chosen in **Link**, and the MAXUS 9 is the
+[`car-profiles.md`](car-profiles.md). The car is chosen in **Settings**, and the MAXUS 9 is the
 first choice. A car nobody has checked yet says **trial** in amber on every page: the Aion V
-(from 0.11.0, [note 20](findings/20-aion-v-sources.md)). Pages and tiles without values for that car are left out. After
-connecting, the app asks the car for its model once:
+(from 0.11.0, [note 20](findings/20-aion-v-sources.md)). Every
+car has the same pages and tiles (from 0.15.0): **No data** means that the profile does not
+say where to read the value, `--` that the car gives no answer right now. After connecting, the app asks the car for its model once:
 - **Same model:** it reads as usual.
 - **Another model:** it reads and shows nothing, because the same address can mean
   something else there. Scan asks only the standard OBD questions.
 - **No name, but other answers:** it asks three times, then shows the values with a
   warning.
 
-Choosing another car connects again and clears the values, the scan and the trip. The
-learned distance is kept per car.
+Choosing another car connects again and clears the values and the scan. The trip and the
+learned distance are kept per car, see Energy cons.
 
 A `*` marks a value that was not confirmed in a car (from 0.12.0). A trial car does
 not get it, because none of its values are confirmed.
@@ -93,18 +101,25 @@ top bar, with a one-colour version for themed icons. Values on Overview and Driv
 small symbol and short names. The motor speed dial is full at 10,000 rpm: a display
 scale, not the motor's limit. The number keeps its sign.
 
-**Where the power goes (from 0.12.0).** Overview and Drive split the power of the pack
-in two:
-- **12 V:** what the DC/DC gives the 12 V side (`7E4 B023`, unconfirmed, H13):
+**Energy flow (from 0.15.0).** Overview and Drive show as a picture where the power of the
+pack goes. The arrows give the direction and stand still, so the box draws only when a
+number changes.
+
+| State | Condition | Shown |
+| --- | --- | --- |
+| Driving | power out, motor turns | pack → wheel and fan, one number **Drive + HVAC**; pack → 12 V |
+| Standing | power out, motor still | pack → fan, **HVAC + other**; pack → 12 V |
+| Regen | power in, motor turns | wheel → pack, green |
+| Charging | power in, motor still | plug → pack, green |
+
+- **12 V** is what the DC/DC gives the 12 V side (`7E4 B023`, unconfirmed, H13):
   lights, fans, pumps, screens and the ECUs.
-- **Drive + HVAC:** the rest. The A/C compressor and the heater run on high
-  voltage, not through the DC/DC, and the car gives no value for them yet. So the rest
-  of a parked car is close to what heating or cooling takes, and while driving it is
-  the motor and the A/C together.
-- While power comes in (charging, regen) only the 12 V part has a value; Drive + HVAC
-  shows `--`.
-- Values not confirmed in the car say so in amber below: "* Unconfirmed on" and the
-  car's name.
+- **The motor and the A/C are one number while driving.** The A/C compressor and the
+  heater run on high voltage, not through the DC/DC, and the car gives no value for them
+  yet, so the app does not guess a split. With regen and charging the number is what
+  reaches the pack.
+- A car without the 12 V value shows "Drive + HVAC + 12 V" as one number.
+- Values not confirmed in the car say so in amber: "* Unconfirmed on" and the car's name.
 
 On Drive the power bar goes right for power out and left, in green, for regen or
 charging (from 0.6.2). Its scale is fixed at −60 to 180 kW. Beyond that the bar is
@@ -115,16 +130,26 @@ SOC, `1.033 × raw + 2.0`, rounded, fitted to four readings on one car (note 08)
 raw value is in the title of the tile. A `~` marks raw values below 45 or above 76,
 which were never compared with a dash.
 
-**Energy (from 0.7.0)** shows up to 8 bars of 5 minutes and the totals since the
-app was opened. Closing the app or **Reset trip** starts a new trip. Nothing about a
-trip is stored.
+**Energy cons. (from 0.7.0)** shows the consumption in bars and the totals of the trip.
+- **1m, 5m, 10m** (from 0.15.0) choose the minutes per bar. The app keeps every minute and
+  adds them up, so changing it asks the car for nothing and works for the past too. Bars of
+  1 minute vary more.
+- Only full bars are shown, the first one on the left: 0–5, 5–10 and so on, the newest 8, or
+  12 on a wide screen. The totals include the minutes that do not fill a bar yet.
+- The time counts minutes with readings. A break with the app closed leaves no hole, but
+  what was driven meanwhile is missing from energy and distance alike.
+- **Auto reset when the app opens** is on at first: each start of the app is a new trip.
+  Without it the trip goes on until **Reset trip**, for a journey of several days. Each car
+  has its own. It is kept in the app's private storage, written once a minute: energy,
+  motor turns (or metres) and time, nothing else. Single minutes are kept for 24 hours of
+  reading, the totals for the whole trip.
 - Energy is pack voltage × current over time. It includes heating and A/C, and regen
   is subtracted. Power into a standing car is charging and is not counted.
 - The odometer (`E101`) counts whole km, too coarse for 5 minutes. Distance comes from
   the motor turns (`B402`). The app learns how many turns make a km by watching the
   odometer move on, needs 5 such km once, and keeps only that scale. Until then it
   says "learning distance", and the bars so far are worked out afterwards.
-- A slice with less than 0.3 km shows `P` and its kWh. The chart ends at −30 and 60:
+- A bar with less than 0.3 km shows its kWh instead. The chart ends at −30 and 60:
   a bar beyond that is cut off, its number is not.
 - Readings more than 12 s apart are left out (5 s before 0.12.0, when no page waited
   longer than 2 s). So nothing is counted during a code scan or while another app is
@@ -148,7 +173,7 @@ values at once. A value that was missed is asked again after about 3 s.
 | Overview | 5 s, 2 s while the motor turns | DC/DC power 5 s; SOC, cells, battery temperature and 12 V 30 s; insulation 60 s; SOH 5 min |
 | Battery | 2 s | highest and lowest cell 6 s, modules 30 s |
 | Drive | 1 s | regen level 2 s, DC/DC power 5 s, motor temperature 10 s, SOC and battery temperature 30 s |
-| Energy, Scan, Link | 2 s | |
+| Energy cons., Scan, Settings | 2 s | |
 | 12 V details | 2 s | 12 V values without a pause, to catch short dips |
 
 The odometer is read every 3 s on Drive and 12 V details, every 60 s on Overview while
@@ -190,8 +215,8 @@ so another app can use the ELM327, and lets the screen sleep. The choice is kept
 the next time the app opens. Codes cannot be scanned or cleared while stopped.
 
 The app reads only while it is on the screen. Leaving it closes the Bluetooth
-link. A value that is too old turns into `--`. **Link**
-also lists the latest commands and replies. The demo mode was removed in 0.6.1: every
+link. A value that is too old turns into `--`.
+[Developer mode](field-kit.md) also lists the latest commands and replies. The demo mode was removed in 0.6.1: every
 value on the screen comes from the car.
 
 Gear and vehicle speed are not shown: `B900`, `BA00` and `000D` return nothing
@@ -281,7 +306,7 @@ Gear P, READY, ESP32 off. Stop at the first step that fails.
 
 ## Updates inside the app
 From 0.4.0 the app checks this repo's GitHub releases when it opens, at most once
-every 6 hours, or with **Link → Check for updates**. Nothing is downloaded or
+every 6 hours, or with **Settings → Check for updates**. Nothing is downloaded or
 installed until **Update to …** is pressed. Scanning and clearing are locked
 while an update runs, and an update cannot start during a scan or a clear.
 
@@ -295,7 +320,7 @@ while an update runs, and an update cannot start during a scan or a clear.
 - **Counting (from 0.6.0).** Once a day the app downloads the small file `checkin.txt`
   from the release `app-checkin`. GitHub counts downloads, so the daily increase is
   about the number of devices in use. No ID, version or car data is sent. The switch
-  is on the Link page. It counts devices per day. It cannot tell how many
+  is on the Settings page. It counts devices per day. It cannot tell how many
   different people use the app in a month. Never upload `checkin.txt` again: the
   count would start from zero.
 - `tools/app_stats.py` prints the numbers. The workflow `app-stats.yml` saves them

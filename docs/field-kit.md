@@ -1,7 +1,13 @@
-# Field kit
+# Developer mode (field kit)
 
 For a car that is hard to reach: the phone collects raw answers in the car, the work is
-done later at a desk. **Link → Field kit** (from 0.11.0), for every car.
+done later at a desk. For every car, from 0.11.0.
+
+**How to open it (from 0.15.0).** Tap the version line in **Settings** 5 times within 3 seconds,
+then **Open the tools**. The app remembers it until **Turn off**. It also shows the latest
+commands and the choice "Other car". It was called Field kit and was open to everyone before.
+Hiding it only keeps the screen simple. What may be sent is decided by `SafetyGate.kt`, the
+same with and without it.
 
 It sends read requests only (`22`, and `01 00` once if the car is silent) to `7E0` to `7E7`,
 through `SafetyGate.kt`. It never asks for the VIN (`F190`) or a serial number (`F18C`), and
@@ -15,8 +21,8 @@ VIN-like text in a reply is masked.
 | **C Drive log** | the live values, plus four uncertain or newly found addresses per round | start it before driving, stop it when parked |
 | **D Standard OBD** | which systems answer standard OBD (service `01`), their names, and every value each one lists, once (from 0.14.0) | car switched on, any car |
 
-**Other car (from 0.13.0).** For a model without a profile, choose **Other car** in Link. It
-has no live pages. A runs as usual and ends with "3 of 5": the car answers, the app has no
+**Other car (from 0.13.0).** For a model without a profile, choose **Other car** in Settings. Its
+pages are the usual ones, with "No data". A runs as usual and ends with "3 of 5": the car answers, the app has no
 profile for it. B and C work as for any car, but B cannot see the speed, so it stops every 5
 minutes and asks for the tick again. **Forget the found list** empties the list of Other car,
 because the next car may be another one.

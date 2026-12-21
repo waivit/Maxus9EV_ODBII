@@ -20,6 +20,7 @@ class Bars(context: Context, private val slots: Int) : View(context) {
     private val dashes = DashPathEffect(floatArrayOf(6 * dp, 6 * dp), 0f)
     private var bars = emptyList<Bar>()
     private var average: Double? = null
+    private var empty = ""
 
     private var hi = 30.0
     private var lo = 0.0
@@ -43,8 +44,11 @@ class Bars(context: Context, private val slots: Int) : View(context) {
 
     private fun sp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
 
-    fun show(bars: List<Bar>, average: Double?) {
-        if (this.bars == bars && this.average == average) return
+    /** [empty] is written in the middle while there are no bars. */
+    fun show(bars: List<Bar>, average: Double?, empty: String) {
+        if (this.bars == bars && this.average == average && this.empty == empty) return
+        this.empty = empty
+        contentDescription = if (bars.isEmpty()) empty else bars.joinToString { "${it.label} min: ${it.text}" }
         this.bars = bars
         this.average = average
         val high = maxOf(average ?: 0.0, bars.maxOfOrNull { it.value ?: 0.0 } ?: 0.0)
@@ -82,9 +86,13 @@ class Bars(context: Context, private val slots: Int) : View(context) {
             val x = left + step * (i + 0.5f)
             val value = b.value
             if (value != null) {
-                paint.color = if (value < 0) DOWN else if (i == bars.lastIndex) Color.WHITE else UP
+                paint.color = if (value < 0) DOWN else UP
                 c.drawRoundRect(x - step * 0.26f, minOf(y(0.0), y(value)), x + step * 0.26f, maxOf(y(0.0), y(value)), 4 * dp, 4 * dp, paint)
             }
+        }
+        if (bars.isEmpty()) {
+            text(c, empty, (left + width) / 2, (top + bottom) / 2, TEXT, big, Paint.Align.CENTER)
+            return
         }
         average?.let {
             paint.color = Palette.AMBER; paint.strokeWidth = 1.5f * dp; paint.pathEffect = dashes
@@ -98,7 +106,10 @@ class Bars(context: Context, private val slots: Int) : View(context) {
             val under = value != null && value < 0
             number(c, b.text, x, if (under) y(value!!) + big * 1.05f else y(value ?: 0.0) - 5 * dp,
                 if (value == null) TEXT else Color.WHITE, if (value == null) small else big, value != null)
-            text(c, b.label, x, height - small * 0.4f, TEXT, small, Paint.Align.CENTER)
+            // After 100 minutes the labels get longer than their place.
+            paint.textSize = small; paint.isFakeBoldText = false
+            val size = small * minOf(1f, step * .92f / paint.measureText(b.label))
+            text(c, b.label, x, height - small * 0.4f, TEXT, size, Paint.Align.CENTER)
         }
     }
 

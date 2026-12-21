@@ -47,15 +47,15 @@ With `SPEED` (km/h) the trip gets its distance from it. Without, from `MOTOR_RPM
 `ODOMETER`.
 
 `CURRENT` (+ = the pack supplies power), `PACK_V` and `SOC` are required. Everything else is
-optional: a page or tile without values is left out.
+optional: a tile without a value says "No data" (from 0.15.0; it was left out before).
 
 ## Other car (from 0.13.0)
 A profile with `"generic": true` describes no car. It has only `format`, `id`, `name`,
 `also` and `ecus` (`7E0` to `7E7`). Anything else (`values`, `identify`, `modules`,
 `dashSoc`, `codes`, `extras`) makes the file refused, so it can never be mistaken for a
-known car. With it the app has no live pages and does not ask for the model: Scan reads
+known car. With it the live pages say "No data", and the app does not ask for the model: Scan reads
 codes from every ECU in the list, and the [field kit](field-kit.md) finds and watches
-values. Choose it in **Link → Car**.
+values. Choose it in **Settings → Car**, in [Developer mode](field-kit.md).
 
 ## Adding a car
 1. Write a note in [`findings/`](findings/) first: where each address and formula comes

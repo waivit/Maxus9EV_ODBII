@@ -42,8 +42,8 @@ class OtherCarReview {
         call("chooseCar", CarProfile::class.java, SMALL_CAR)
         assertEquals("testcar", prefs.getString("car", null))
         assertEquals("the distance learned with the first car stays", 50f, prefs.getFloat("learnedKm", 0f))
-        assertEquals(listOf("Overview", "Battery", "Drive", "Energy", "Scan", "Link").filterNot { it in setOf("Battery", "Energy") },
-            (0 until tabs().childCount).map { texts(tabs().getChildAt(it)).single() })
+        assertEquals("the same tabs for every car", listOf("Overview", "Battery", "Drive", if (w < 1000) "Cons." else "Energy cons.", "Scan", "Settings"),
+            (0 until tabs().childCount).map { texts(tabs().getChildAt(it)).first() })
 
         var now = 0L
         val elm = Elm327(SmallCarLink(), {}, { now }, { now += it }).also { it.init() }
@@ -60,10 +60,13 @@ class OtherCarReview {
         save("overview")
         texts(root()).let { t ->
             assertTrue("$t", "63 %" in t && t.any { it.startsWith("SOH") } && "98.0 %" in t)
-            for (no in listOf("Cell Δ", "12 V", "Batt. temp")) assertFalse(no, no in t)
+            for (tile in listOf("Cell Δ", "12 V", "Batt. temp")) assertTrue(tile, tile in t)
+            assertTrue("$t", t.count { it == "No data" } >= 3)
         }
         tab("Drive"); save("drive")
-        texts(root()).let { t -> for (no in listOf("ODO", "Regen", "Motor temp")) assertFalse(no, no in t) }
+        texts(root()).let { t -> for (tile in listOf("Regen", "Motor temp")) assertTrue(tile, tile in t); assertTrue("No data" in t) }
+        tab("Battery"); save("battery")
+        assertTrue("No module data for this car" in texts(root()))
         tab("Scan")
         assertTrue(texts(root()).any { "7E0" in it }); assertFalse(texts(root()).any { "7E5" in it })
         // Codes of some ECU are on the screen, but this car has no button to clear them.
@@ -71,8 +74,34 @@ class OtherCarReview {
         field("scan").set(a, DtcReader(maxus, MAXUS9.ecus).scan())
         a.javaClass.getDeclaredMethod("build").apply { isAccessible = true }.invoke(a); save("scan")
         assertTrue(texts(root()).any { it.startsWith("Stored") }); assertFalse(texts(root()).any { it.startsWith("Clear") })
-        tab("Link"); save("link")
+        tab("Settings"); save("link")
         for (p in Phase.values()) a.javaClass.getDeclaredMethod("onPhase", Phase::class.java, Int::class.java).apply { isAccessible = true }.invoke(a, p, 1)
+
+        // A car nobody described yet looks the same too, and asks for nothing.
+        call("chooseCar", CarProfile::class.java, (field("cars").get(a) as List<*>).first { (it as CarProfile).id == "other" }!!)
+        for (name in listOf("Overview", "Battery", "Drive", if (w < 1000) "Cons." else "Energy cons.")) {
+            tab(name)
+            a.javaClass.getDeclaredMethod("showValues").apply { isAccessible = true }.invoke(a)
+            val image = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            root().measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
+            root().layout(0, 0, w, h); root().draw(Canvas(image))
+            File(dir, "$device-other-${name.take(4).lowercase()}.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            texts(root()).let { t -> assertTrue("$t", t.any { "No data" in it }); assertFalse("$t", "--" in t) }
+        }
+
+        // Auto reset: with it a car starts again, without it the trip is still there.
+        val maxus9 = (field("cars").get(a) as List<*>).first { (it as CarProfile).id == "maxus9" }!!
+        call("chooseCar", CarProfile::class.java, maxus9)
+        for (keep in listOf(false, true)) {
+            field("autoReset").set(a, !keep)
+            val trip = field("trip").get(a) as Trip
+            for (t in 0..400) trip.add(t * 1000L, 12.0, 4500.0)
+            call("chooseCar", CarProfile::class.java, SMALL_CAR)
+            assertTrue("another car has its own trip", (field("trip").get(a) as Trip).total.millis < 60_000L)
+            call("chooseCar", CarProfile::class.java, maxus9)
+            assertEquals(if (keep) 400_000L else 0L, (field("trip").get(a) as Trip).total.millis)
+        }
+        call("chooseCar", CarProfile::class.java, SMALL_CAR)
 
         call("chooseCar", CarProfile::class.java, (field("cars").get(a) as List<*>).first { (it as CarProfile).id == "maxus9" }!!)
         assertNull("nothing of the other car is left", field("scan").get(a)); assertNull(field("snapshot").get(a))

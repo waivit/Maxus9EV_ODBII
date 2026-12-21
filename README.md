@@ -15,21 +15,23 @@ app for the car screen, two ESP32 devices and a set of Python scripts.
 
 ## EV Dash, the Android app
 Runs on an Android box or phone and talks to a Bluetooth ELM327. Classic adapters have
-been used in the car. BLE adapters are new and not tested with a real one yet. Written in
+been used in the car. A BLE adapter has read the car too, but coming back after
+the car was off is new in 0.15.0 and not tested yet. Written in
 Kotlin with no third-party libraries. Until 0.8.2 it was called MAXUS 9 Dash.
 
 - **One app, several cars:** everything about a car is in one data file, its
   [profile](docs/car-profiles.md). The MAXUS 9 is the first. A trial profile for the GAC
   Aion V waits for its first test in a car. The app asks the car for its model and shows
   nothing if it is not the chosen one
-- **Field kit:** collects raw answers in a car that is hard to reach, to work them out at
+- **Developer mode:** hidden, collects raw answers in a car that is hard to reach, to work them out at
   a desk ([how](docs/field-kit.md))
 
 - **Live values:** power, charge, cell voltages with cell numbers, 12 battery
   modules, motor, regen level, odometer
 - **Fault codes:** read on request, sorted into recent and history, with a meaning
   for each code checked so far
-- **Trip energy:** kWh/100 km in bars of 5 minutes, estimated from pack power, motor
+- **Energy flow:** a picture of what the pack feeds or what charges it
+- **Trip energy:** kWh/100 km in bars of 1, 5 or 10 minutes, estimated from pack power, motor
   turns and the odometer
 - **12 V page:** DC-DC converter, voltage at three places, lowest values, CSV
   recording
@@ -127,7 +129,7 @@ cd src && python reader.py
 The app has no account, no adverts and no analytics library. It goes online for two
 things, both on GitHub: to look for a new version, and to download one tiny file once a
 day so that devices in use can be counted. No ID, no VIN and no car data is sent. The
-count can be switched off on the Link page. As with any website, GitHub sees the
+count can be switched off on the Settings page. As with any website, GitHub sees the
 IP address.
 
 ## Work with me

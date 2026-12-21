@@ -20,7 +20,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
 
-/** The Link page with invented adapters, and which adapter is used afterwards. */
+/** The Settings page with invented adapters, and which adapter is used afterwards. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -63,9 +63,26 @@ class LinkReview {
         }
 
         assertFalse("the adapter of 0.9.0 stays, as Classic", chosen()!!.ble)
-        press("Link")
+        press("Settings")
         assertTrue(has("✓ OBDII")); assertFalse(has("Anyone nearby"))
         save("1-classic")
+
+        // Developer mode: hidden, five taps on the version open it, the choice stays.
+        val hidden = listOf("Other car", "Latest commands", "Open the tools")
+        for (h in hidden) assertFalse(h, has(h))
+        repeat(4) { press("App ") }; assertFalse(has("Open the tools"))
+        press("App "); for (h in hidden) assertTrue(h, has(h)); assertTrue(prefs.getBoolean("developer", false))
+        save("4-developer")
+        press("Turn off"); for (h in hidden) assertFalse(h, has(h)); assertFalse(prefs.getBoolean("developer", true))
+
+        // An update: a dot on the gear and the first line of the page.
+        val updater = field("updater").get(a)
+        updater.javaClass.getDeclaredField("state").apply { isAccessible = true }.set(updater, Update.AVAILABLE)
+        a.javaClass.getDeclaredMethod("build").apply { isAccessible = true }.invoke(a)
+        assertTrue(all(root()).any { it.contentDescription == "Settings, update available" })
+        save("5-update")
+        updater.javaClass.getDeclaredField("state").apply { isAccessible = true }.set(updater, Update.IDLE)
+        a.javaClass.getDeclaredMethod("build").apply { isAccessible = true }.invoke(a)
 
         val finder = field("finder\$delegate").get(a).let { (it as Lazy<*>).value as BleFinder }
         press("Find BLE adapters"); assertTrue(finder.looking)
@@ -77,7 +94,7 @@ class LinkReview {
         assertFalse("seeing one is not choosing it", chosen()!!.ble)
         save("2-found")
 
-        press("vLinker"); press("Link")
+        press("vLinker"); press("Settings")
         field("session").get(a).let { (it as ObdSession).stop() }
         assertFalse("the search ends", finder.looking)
         assertTrue(chosen()!!.ble); assertEquals("AA:BB:CC:00:00:01", chosen()!!.device.address)

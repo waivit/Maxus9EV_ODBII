@@ -27,6 +27,7 @@ import app.maxus9.dash.core.Identity
 import app.maxus9.dash.core.KitLog
 import app.maxus9.dash.core.Link
 import app.maxus9.dash.core.LiveReader
+import app.maxus9.dash.core.Retry
 import app.maxus9.dash.core.Snapshot
 import app.maxus9.dash.core.UnknownAdapterException
 import app.maxus9.dash.core.Watcher
@@ -42,7 +43,7 @@ import java.util.UUID
 enum class Phase { CONNECTING, WAITING, UNKNOWN_ADAPTER, NOT_ELM, CAR_SILENT, OTHER_CAR, UNSURE, LIVE, NO_PROFILE }
 
 /** The chosen adapter and how to reach it. */
-class Dongle(val device: BluetoothDevice, val ble: Boolean)
+class Dongle(val device: BluetoothDevice, val ble: Boolean, val name: String? = null)
 
 /**
  * Owns the adapter link while the screen is visible. One worker thread per
@@ -72,11 +73,18 @@ class ObdSession(
     @Volatile var identity = Identity.ASKING; private set
     /** Service numbers of a BLE device the app does not know, for the Link page. */
     @Volatile var unknownServices = emptyList<String>(); private set
+    private val seek = BleSeek(app, log)
+    /** The chosen BLE adapter was not found, but one with its name was, at another address. */
+    val elsewhere get() = ble && seek.elsewhere
+    private var ble = false
+    /** BLE adapters that answered like an ELM327 since the app was opened. */
+    private val proven: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private var lastThread: Thread? = null      // kept after stop(), so a restart waits for it
 
     fun start(dongle: Dongle, car: CarProfile) {
         stop()
         unknownServices = emptyList()
+        ble = dongle.ble
         run = Run(dongle, car, lastThread).also { lastThread = it.thread; it.thread.start() }
     }
 
@@ -153,24 +161,25 @@ class ObdSession(
         private fun loop() {
             try {
                 previous?.join(5000)               // the adapter takes one client only
-                var failures = 0
-                var mute = 0                       // BLE links that never spoke like an ELM327
+                val retry = Retry(dongle.ble, dongle.device.address in proven)
                 while (!cancelled) {
                     phase(Phase.CONNECTING)
                     var linked = false
                     try {
-                        val link = if (dongle.ble) connectBle(dongle.device) else connect(dongle.device)
+                        val link = if (dongle.ble) connectBle(dongle) else connect(dongle.device)
                         linked = true
-                        read(link) { failures = 0 }
+                        read(link, retry)
                     } catch (e: UnknownAdapterException) {
                         log("link: ${e.message}")
-                        if (!cancelled) unknownServices = e.services
-                        phase(Phase.UNKNOWN_ADAPTER)
-                        return
+                        // An adapter that worked before did not list all its services this time.
+                        if (!retry.proven) {
+                            if (!cancelled) unknownServices = e.services
+                            phase(Phase.UNKNOWN_ADAPTER)
+                            return
+                        }
                     } catch (e: IOException) {
                         if (!cancelled) log("link: ${e.message}")
-                        mute = if (dongle.ble && linked && !ready) mute + 1 else 0
-                        if (mute >= MUTE) { phase(Phase.NOT_ELM); return }
+                        if (retry.givesUp(linked, ready)) { phase(Phase.NOT_ELM); return }
                     } catch (e: SecurityException) {
                         log("permission: ${e.message}")
                     } finally {
@@ -179,8 +188,7 @@ class ObdSession(
                     }
                     if (cancelled) return
                     job?.let { job = null; post(it.lost) }
-                    val pause = BACKOFF[minOf(failures++, BACKOFF.size - 1)]
-                    for (left in pause downTo 1) { phase(Phase.WAITING, left); Thread.sleep(1000) }
+                    for (left in retry.pause() downTo 1) { phase(Phase.WAITING, left); Thread.sleep(1000) }
                 }
             } catch (_: InterruptedException) {
                 // stop() was called
@@ -205,7 +213,12 @@ class ObdSession(
             return BtLink(s)
         }
 
-        private fun connectBle(dev: BluetoothDevice): Link = open(BleLink(GattRadio(app, dev), log)).open()
+        /** Not found is no reason to give up: some adapters are silent but still take a connection. */
+        private fun connectBle(d: Dongle): Link {
+            val seen = seek.find(d.device.address, d.name)
+            if (seen != null) Thread.sleep(SETTLE_MS)
+            return open(BleLink(GattRadio(app, seen ?: d.device), log)).open()
+        }
 
         /** Known to [cancel] before it connects, so Stop also ends a connection that hangs. */
         private fun <T : Closeable> open(s: T): T {
@@ -214,12 +227,14 @@ class ObdSession(
             return s
         }
 
-        private fun read(link: Link, onLive: () -> Unit) {
+        private fun read(link: Link, retry: Retry) {
             val elm = Elm327(link, { line -> log(line); kit?.tap(line) }, SystemClock::elapsedRealtime)
             elm.init()
             val live = LiveReader(elm, car, SystemClock::elapsedRealtime, extremes::add)
             val check = CarCheck(elm, car)
             ready = true
+            retry.answered()
+            if (dongle.ble) proven += dongle.device.address
             while (!cancelled) {
                 job?.let { j ->
                     val done = j.work(elm, car) { step -> post { onScanStep(step) } }
@@ -231,7 +246,7 @@ class ObdSession(
                 val watching = watch
                 if (watching != null) {
                     val got = watching.round(elm)
-                    if (got > 0) onLive()
+                    if (got > 0) retry.live()
                     phase(if (got > 0) Phase.LIVE else Phase.CAR_SILENT)
                     val until = begun + watching.every
                     while (job == null && watch === watching) {
@@ -243,7 +258,7 @@ class ObdSession(
                 }
                 if (car.generic) {
                     // No values to read and no model to ask for. A drive log still records what was found.
-                    onLive()
+                    retry.live()
                     identity = Identity.UNKNOWN
                     drive?.round(elm)
                     phase(Phase.NO_PROFILE)
@@ -256,12 +271,12 @@ class ObdSession(
                     continue
                 }
                 val who = check.ask()
-                if (who == Identity.OTHER) onLive()
+                if (who == Identity.OTHER) retry.live()
                 val ok = if (who == Identity.OTHER) 0 else live.cycle(shown)
                 // Another model shows nothing, but its raw answers are worth even more.
                 val recording = drive?.takeIf { ok > 0 || who == Identity.OTHER }?.also { it.round(elm) } != null
                 val snap = live.snapshot()
-                if (ok > 0) { onLive(); check.answered() }
+                if (ok > 0) { retry.live(); check.answered() }
                 if (!cancelled) identity = check.result
                 phase(when {
                     who == Identity.OTHER -> Phase.OTHER_CAR
@@ -301,8 +316,7 @@ class ObdSession(
 
     companion object {
         private val SPP = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
-        private val BACKOFF = intArrayOf(5, 10, 20, 30)
-        private const val MUTE = 3
+        private const val SETTLE_MS = 200L          // between the end of a search and the connection
 
         @SuppressLint("MissingPermission")
         fun paired(adapter: BluetoothAdapter): List<BluetoothDevice> =

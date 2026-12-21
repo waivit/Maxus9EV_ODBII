@@ -10,6 +10,9 @@ import android.graphics.drawable.Drawable
 import android.graphics.Path
 import android.view.View
 
+/** The profile of the car does not say where to read the value. "--" = no answer right now. */
+internal const val NO_DATA = "No data"
+
 internal object Palette {
     val BLUE = Color.rgb(119, 203, 255)
     val GREEN = Color.rgb(93, 230, 188)
@@ -47,71 +50,15 @@ internal class DashIcons(private val context: Context) {
                 translate(size / 2f, size / 2f)
                 scale(size / 24f, size / 24f)
                 drawPath(icon(index), pen)
+                if (index == GEAR_NEWS) {
+                    pen.style = Paint.Style.FILL
+                    pen.color = Palette.NIGHT; drawCircle(8f, -8f, 5.5f, pen)
+                    pen.color = Palette.AMBER; drawCircle(8f, -8f, 4f, pen)
+                }
             }
             bitmap
         }
         return BitmapDrawable(context.resources, glyph).apply { setBounds(0, 0, size, size) }
-    }
-
-    private fun icon(index: Int) = Path().apply {
-        fun stroke(vararg xy: Int) {
-            moveTo(xy[0].toFloat(), xy[1].toFloat())
-            for (i in 2 until xy.size step 2) lineTo(xy[i].toFloat(), xy[i+1].toFloat())
-        }
-        when (index) {
-            0 -> { addArc(-10f, -10f, 10f, 10f, 145f, 250f); stroke(0, 2, 5, -4) }
-            1 -> { addRect(-10f, -6f, 7f, 6f, Path.Direction.CW); stroke(10,-2,10,2); stroke(-6,0,3,0) }
-            2 -> { addCircle(0f,0f,10f,Path.Direction.CW); stroke(-9,-2,0,2,9,-2); stroke(0,2,0,9) }
-            3 -> { stroke(-8,8,-8,-2); stroke(0,8,0,-9); stroke(8,8,8,-5) }
-            4 -> stroke(-11,0,-6,0,-2,-8,2,8,6,0,11,0)
-            5 -> {
-                stroke(-9,-3,-9,-9,-3,-9); stroke(3,-9,9,-9,9,-3)
-                stroke(9,3,9,9,3,9); stroke(-3,9,-9,9,-9,3); stroke(-6,0,6,0)
-            }
-            6 -> stroke(-6,-6,5,5,0,10,0,-10,5,-5,-6,6)
-            7 -> stroke(-11,6,-5,-6,0,6,5,-6,11,6)
-            HEART -> {
-                stroke(0,9,-8,1)
-                cubicTo(-14f,-6f,-5f,-12f,0f,-6f)
-                cubicTo(5f,-12f,14f,-6f,8f,1f)
-                lineTo(0f,9f)
-                stroke(-6,0,-3,0,-1,-3,1,3,3,0,6,0)
-            }
-            ROAD -> { stroke(-5,-9,-10,9); stroke(5,-9,10,9); for (y in -9..5 step 7) stroke(0,y,0,y+4) }
-            SHIELD -> {
-                stroke(0,-10,9,-6,9,0)
-                quadTo(8f,7f,0f,11f); quadTo(-8f,7f,-9f,0f)
-                stroke(-9,0,-9,-6,0,-10); stroke(1,-5,-3,1,2,1,-1,6)
-            }
-            BAT_TEMP, MOTOR_TEMP -> {
-                if (index == BAT_TEMP) { stroke(1,-8,-10,-8,-10,6,1,6); stroke(-7,-3,-7,1) }
-                else { stroke(1,-6,-7,-6,-7,6,1,6); stroke(-10,-3,-10,3); stroke(-7,0,-10,0) }
-                stroke(-3,-3,-3,1); stroke(4,3,4,-8)
-                arcTo(4f,-10f,8f,-6f,180f,180f,false)
-                lineTo(8f,3f); arcTo(2f,2f,10f,10f,-60f,300f,false); stroke(6,-1,6,6)
-            }
-            CELLS -> {
-                addRect(-10f,-8f,-5f,8f,Path.Direction.CW); addRect(-1f,-4f,4f,8f,Path.Direction.CW)
-                stroke(8,-8,8,-4); stroke(6,-6,8,-8,10,-6); stroke(6,3,8,5,10,3); stroke(8,1,8,5)
-            }
-            BOLT -> stroke(2,-11,-8,2,-1,2,-3,11,8,-3,1,-3,2,-11)
-            AUX -> {
-                addRect(-10f,-5f,10f,8f,Path.Direction.CW)
-                stroke(-7,-5,-7,-8,-4,-8,-4,-5); stroke(4,-5,4,-8,7,-8,7,-5)
-                stroke(-7,1,-3,1); stroke(3,1,7,1); stroke(5,-1,5,3)
-            }
-            MOTOR -> {
-                addRect(-8f,-7f,7f,7f,Path.Direction.CW); stroke(-11,-4,-11,4); stroke(7,-2,11,-2,11,2,7,2)
-                stroke(-4,3,-4,-3,-1,1,3,-3,3,3); stroke(-5,10,4,10)
-            }
-            REGEN -> { addArc(-9f,-9f,9f,9f,170f,315f); stroke(-10,-5,-10,2,-3,2); stroke(2,-5,-2,0,2,0,0,5) }
-            FAN -> {
-                moveTo(0f,-2f); cubicTo(-4f,-15f,10f,-11f,5f,-4f); lineTo(2f,-1f)
-                cubicTo(15f,-5f,11f,9f,4f,5f); lineTo(1f,2f)
-                cubicTo(5f,15f,-10f,11f,-5f,4f); lineTo(-2f,1f)
-                cubicTo(-15f,5f,-11f,-10f,-4f,-5f); close()
-            }
-        }
     }
 
     companion object {
@@ -126,6 +73,92 @@ internal class DashIcons(private val context: Context) {
         const val MOTOR = 16
         const val REGEN = 17
         const val FAN = 18
+        const val WHEEL = 19
+        const val PLUG = 20
+        /** The gear with a dot: there is an update. */
+        const val GEAR_NEWS = 21
+
+        /** On a field of 24 x 24 around 0, to be drawn as a line. */
+        fun icon(index: Int) = Path().apply {
+            fun stroke(vararg xy: Int) {
+                moveTo(xy[0].toFloat(), xy[1].toFloat())
+                for (i in 2 until xy.size step 2) lineTo(xy[i].toFloat(), xy[i+1].toFloat())
+            }
+            when (index) {
+                0 -> { addArc(-10f, -10f, 10f, 10f, 145f, 250f); stroke(0, 2, 5, -4) }
+                1 -> { addRect(-10f, -6f, 7f, 6f, Path.Direction.CW); stroke(10,-2,10,2); stroke(-6,0,3,0) }
+                2 -> { addCircle(0f,0f,10f,Path.Direction.CW); stroke(-9,-2,0,2,9,-2); stroke(0,2,0,9) }
+                3 -> { stroke(-8,8,-8,-2); stroke(0,8,0,-9); stroke(8,8,8,-5) }
+                4 -> stroke(-11,0,-6,0,-2,-8,2,8,6,0,11,0)
+                5 -> {
+                    stroke(-9,-3,-9,-9,-3,-9); stroke(3,-9,9,-9,9,-3)
+                    stroke(9,3,9,9,3,9); stroke(-3,9,-9,9,-9,3); stroke(-6,0,6,0)
+                }
+                6, GEAR_NEWS -> {
+                    addCircle(0f,0f,3.2f,Path.Direction.CW)
+                    for (i in 0..31) {                  // eight teeth
+                        val r = if (i % 4 < 2) 10f else 7.4f
+                        val angle = Math.toRadians(i * 11.25 - 5.6)
+                        val x = r * kotlin.math.cos(angle).toFloat(); val y = r * kotlin.math.sin(angle).toFloat()
+                        if (i == 0) moveTo(x, y) else lineTo(x, y)
+                    }
+                    close()
+                }
+                WHEEL -> {
+                    addCircle(0f,0f,10f,Path.Direction.CW); addCircle(0f,0f,6.5f,Path.Direction.CW)
+                    for (i in 0..4) {
+                        val angle = Math.toRadians(i * 72.0 - 90)
+                        moveTo(0f, 0f); lineTo(6.5f * kotlin.math.cos(angle).toFloat(), 6.5f * kotlin.math.sin(angle).toFloat())
+                    }
+                }
+                PLUG -> {
+                    stroke(-4,-10,-4,-4); stroke(4,-10,4,-4); stroke(-7,-4,7,-4)
+                    moveTo(-6f,-4f); lineTo(-6f,0f); cubicTo(-6f,8f,6f,8f,6f,0f); lineTo(6f,-4f); stroke(0,6,0,11)
+                }
+                7 -> stroke(-11,6,-5,-6,0,6,5,-6,11,6)
+                HEART -> {
+                    stroke(0,9,-8,1)
+                    cubicTo(-14f,-6f,-5f,-12f,0f,-6f)
+                    cubicTo(5f,-12f,14f,-6f,8f,1f)
+                    lineTo(0f,9f)
+                    stroke(-6,0,-3,0,-1,-3,1,3,3,0,6,0)
+                }
+                ROAD -> { stroke(-5,-9,-10,9); stroke(5,-9,10,9); for (y in -9..5 step 7) stroke(0,y,0,y+4) }
+                SHIELD -> {
+                    stroke(0,-10,9,-6,9,0)
+                    quadTo(8f,7f,0f,11f); quadTo(-8f,7f,-9f,0f)
+                    stroke(-9,0,-9,-6,0,-10); stroke(1,-5,-3,1,2,1,-1,6)
+                }
+                BAT_TEMP, MOTOR_TEMP -> {
+                    if (index == BAT_TEMP) { stroke(1,-8,-10,-8,-10,6,1,6); stroke(-7,-3,-7,1) }
+                    else { stroke(1,-6,-7,-6,-7,6,1,6); stroke(-10,-3,-10,3); stroke(-7,0,-10,0) }
+                    stroke(-3,-3,-3,1); stroke(4,3,4,-8)
+                    arcTo(4f,-10f,8f,-6f,180f,180f,false)
+                    lineTo(8f,3f); arcTo(2f,2f,10f,10f,-60f,300f,false); stroke(6,-1,6,6)
+                }
+                CELLS -> {
+                    addRect(-10f,-8f,-5f,8f,Path.Direction.CW); addRect(-1f,-4f,4f,8f,Path.Direction.CW)
+                    stroke(8,-8,8,-4); stroke(6,-6,8,-8,10,-6); stroke(6,3,8,5,10,3); stroke(8,1,8,5)
+                }
+                BOLT -> stroke(2,-11,-8,2,-1,2,-3,11,8,-3,1,-3,2,-11)
+                AUX -> {
+                    addRect(-10f,-5f,10f,8f,Path.Direction.CW)
+                    stroke(-7,-5,-7,-8,-4,-8,-4,-5); stroke(4,-5,4,-8,7,-8,7,-5)
+                    stroke(-7,1,-3,1); stroke(3,1,7,1); stroke(5,-1,5,3)
+                }
+                MOTOR -> {
+                    addRect(-8f,-7f,7f,7f,Path.Direction.CW); stroke(-11,-4,-11,4); stroke(7,-2,11,-2,11,2,7,2)
+                    stroke(-4,3,-4,-3,-1,1,3,-3,3,3); stroke(-5,10,4,10)
+                }
+                REGEN -> { addArc(-9f,-9f,9f,9f,170f,315f); stroke(-10,-5,-10,2,-3,2); stroke(2,-5,-2,0,2,0,0,5) }
+                FAN -> {
+                    moveTo(0f,-2f); cubicTo(-4f,-15f,10f,-11f,5f,-4f); lineTo(2f,-1f)
+                    cubicTo(15f,-5f,11f,9f,4f,5f); lineTo(1f,2f)
+                    cubicTo(5f,15f,-10f,11f,-5f,4f); lineTo(-2f,1f)
+                    cubicTo(-15f,5f,-11f,-10f,-4f,-5f); close()
+                }
+            }
+        }
     }
 }
 
@@ -201,6 +234,8 @@ internal class Readout(
 ) : View(context) {
     private val maxPx = android.util.TypedValue.applyDimension(
         android.util.TypedValue.COMPLEX_UNIT_SP, limit.toFloat(), resources.displayMetrics)
+    private val quietPx = android.util.TypedValue.applyDimension(
+        android.util.TypedValue.COMPLEX_UNIT_SP, 34f, resources.displayMetrics)
     private val digits = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = android.graphics.Typeface.DEFAULT_BOLD }
     private val suffix = Paint(digits).apply { color = Palette.MUTED }
     private var number = ""
@@ -223,11 +258,13 @@ internal class Readout(
 
     private fun fit() {
         if (width == 0 || height == 0 || number.isEmpty()) return
-        digits.textSize = maxPx
-        suffix.textSize = maxPx * unitScale
+        // Words must not be as loud as a number.
+        val most = if (number == NO_DATA) minOf(maxPx, quietPx) else maxPx
+        digits.textSize = most
+        suffix.textSize = most * unitScale
         val span = digits.measureText(number) + suffix.measureText(unit)
         val scale = minOf(1f, (width - 1).coerceAtLeast(1) / span, height / (digits.descent() - digits.ascent()))
-        digits.textSize = maxPx * scale
+        digits.textSize = most * scale
         suffix.textSize = digits.textSize * unitScale
         baseline = (height - digits.ascent() - digits.descent()) / 2
         numberX = if (centered) (width - span * scale) / 2 else 0f

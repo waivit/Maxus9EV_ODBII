@@ -1,4 +1,4 @@
-# 19 — BLE adapters: which service carries the commands (research note, not tested)
+# 19 — BLE adapters: which service carries the commands (research note)
 
 - **Date:** 2026-12-17
 - **Hypothesis under test:** H16 (from 00-hypotheses.md)
@@ -32,17 +32,26 @@ prove, that the BLE side accepts anyone in range.
 - It looks only for these four services. It tells the two directions apart by what a
   characteristic can do (notify, write), not by its number, so swapped numbers work too.
 - **It writes nothing to a device without one of them.** An unknown service could be the
-  way to load new firmware. The Link page then lists the services, so that they can be
+  way to load new firmware. The Settings page then lists the services, so that they can be
   added after a look at that adapter.
 - It connects only to a BLE adapter the user picked by hand, never by name.
 
+## In the car (reported 2026-12-21, app 0.12.0)
+- The app connects to a BLE adapter and reads the car. Which adapter and which service were
+  not noted.
+- After the car was off and READY again, the app stayed at "Cannot connect · trying again".
+  Pressing **Find BLE adapters** and choosing the adapter again helped.
+- Likely cause, **not proven**: the app connected with the saved address only. Android has to
+  know whether an address is public or random. It learns that from a scan and can forget it.
+  From 0.15.0 the app scans for the chosen adapter before each connection (H20).
+
 ## Verdict
-- H16 → open. The unit tests use a pretend radio. They prove the order of the steps, not
+- H16 → testing: works with one adapter, service not noted. H20 → open. The unit tests use a pretend radio. They prove the order of the steps, not
   that any real adapter answers.
 
 ## Next
 With a real adapter, at the car in P and READY:
-1. **Link → Find BLE adapters**, pick it, and note the line `BLE services:` in the log.
+1. **Settings → Find BLE adapters**, pick it, and note the line `BLE services:` in the log.
 2. Compare the values with the same car over Classic, then scan for codes.
 3. Drive 20 minutes and look for dropped connections.
 4. From a second phone that was never near the adapter, try to connect while the app is

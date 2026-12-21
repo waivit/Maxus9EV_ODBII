@@ -491,7 +491,7 @@ class CoreTest {
         assertTrue(saved.size >= 5)
         assertEquals(4500.0, r.scale.value!!, 4500 * 0.02)
         assertEquals(7.0, r.trip.km(r.trip.total)!!, 0.15)
-        assertEquals("the first bar is worked out afterwards", 25.0, r.trip.per100(r.trip.recent()[0])!!, 0.6)
+        assertEquals("the first bar is worked out afterwards", 25.0, r.trip.per100(r.trip.finished(5, 8)[0])!!, 0.6)
     }
 
     @Test fun aGapTeachesNothing() {
@@ -505,22 +505,68 @@ class CoreTest {
 
     @Test fun tripCountsDrivingOnly() {
         val r = Road(TurnsPerKm(50.0, 225_000.0))
-        assertEquals(1, r.trip.recent().size); assertNull(r.trip.per100(r.trip.total))
-        r.drive(301, 12.0, 4500.0)                       // 5 km on 1 kWh
-        assertEquals(20.0, r.trip.per100(r.trip.recent()[0])!!, 0.1)
+        fun bars() = r.trip.finished(5, 8)
+        assertEquals(0, bars().size); assertNull(r.trip.per100(r.trip.total))
+        r.drive(300, 12.0, 4500.0)
+        assertEquals("a bar that still fills is not shown", 0, bars().size)
+        r.drive(1, 12.0, 4500.0)                         // 5 km on 1 kWh
+        assertEquals(20.0, r.trip.per100(bars().single())!!, 0.1)
         r.drive(300, 1.0, -1.0)                          // parked with the A/C on
-        val parked = r.trip.recent()[1]
+        val parked = bars()[1]
         assertNull(r.trip.per100(parked)); assertEquals(1.0 / 12, parked.kwh, 0.01)
         val before = r.trip.total.kwh
         r.drive(300, -7.0, 0.0)                          // charging is not counted
         assertEquals(before, r.trip.total.kwh, 0.001)
         r.drive(300, -10.0, 4500.0)                      // regen downhill is
-        assertTrue(r.trip.per100(r.trip.recent()[3])!! < -10)
-        r.now += 600_000; r.drive(60, 12.0, 4500.0)      // another app for 10 minutes
-        val bars = r.trip.recent()
-        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6), bars.map { it.index }); assertEquals(0L, bars[5].millis)
+        assertTrue(r.trip.per100(bars()[3])!! < -10)
+        r.now += 600_000; r.drive(301, 12.0, 4500.0)     // another app for 10 minutes leaves no hole
+        assertEquals(listOf(0, 1, 2, 3, 4), bars().map { it.index }); assertTrue(bars().all { it.millis in 299_000L..301_000L })
         r.drive(1200, 12.0, 4500.0)
-        assertEquals(Trip.SHOWN, r.trip.recent().size); assertEquals(3, r.trip.recent()[0].index)
+        assertEquals(8, bars().size); assertEquals(1, bars()[0].index)
+    }
+
+    @Test fun oneSetOfReadingsMakesEveryBarWidth() {
+        val r = Road(TurnsPerKm(50.0, 225_000.0))
+        for (m in 0 until 20) r.drive(60, 5.0 + m, 3000.0 + 100 * m)
+        r.drive(1, 5.0, 3000.0)
+        fun bars(step: Int) = r.trip.finished(step, 100)
+        assertEquals(listOf(20, 4, 2), Trip.STEPS.map { bars(it).size })
+        for (step in Trip.STEPS) {
+            assertEquals(r.trip.total.kwh, bars(step).sumOf { it.kwh }, 1e-9)
+            assertEquals(r.trip.total.turns, bars(step).sumOf { it.turns }, 1e-6)
+        }
+        assertEquals(bars(1).subList(5, 10).sumOf { it.kwh }, bars(5)[1].kwh, 1e-9)
+        assertEquals(listOf(18, 19), r.trip.finished(1, 2).map { it.index })
+    }
+
+    @Test fun aTripGoesOnAfterTheAppWasClosed() {
+        val scale = TurnsPerKm(50.0, 225_000.0)
+        val r = Road(scale); r.drive(421, 12.0, 4500.0)
+        val again = Trip.restore(r.trip.save(), scale)
+        assertEquals(r.trip.total.kwh, again.total.kwh, 0.0); assertEquals(r.trip.total.millis, again.total.millis)
+        assertEquals(r.trip.finished(1, 9).map { it.kwh }, again.finished(1, 9).map { it.kwh })
+        // The clock of the device may have started again. The next reading counts nothing by itself.
+        again.add(5_000, 12.0, 4500.0); assertEquals(r.trip.total.millis, again.total.millis)
+        for (t in 1..180) again.add(5_000 + t * 1000L, 12.0, 4500.0)
+        assertEquals(2, again.finished(5, 8).size); assertEquals(20.0, again.per100(again.finished(5, 8)[1])!!, 0.1)
+        assertFalse("only numbers are kept", Regex("[A-Z]{3}").containsMatchIn(r.trip.save()))
+    }
+
+    @Test fun aDamagedTripFileStartsANewTrip() {
+        val scale = TurnsPerKm(50.0, 225_000.0)
+        val good = Road(scale).also { it.drive(200, 12.0, 4500.0) }.trip.save()
+        for (bad in listOf(null, "", "x", "trip 1 turns", "trip 1 turns\n0 a 1 1", "trip 1 turns\n0 NaN 1 1", "trip 1 turns\n0 1.0 1.0", "trip 1 turns\n\n",
+            good.dropLast(9) + " 1 2 3 4", good.replace("turns", "metres")))
+            assertEquals("$bad", 0L, Trip.restore(bad, scale).total.millis)
+        assertEquals("metres are not turns", 0L, Trip.restore(good, Trip.metres(), true).total.millis)
+    }
+
+    @Test fun aLongTripKeepsADayOfMinutes() {
+        val r = Trip(TurnsPerKm(50.0, 225_000.0))
+        for (t in 0..(26 * 360)) r.add(t * 10_000L, 6.0, 3000.0)
+        assertEquals(6.0 * 26, r.total.kwh, 1e-6)
+        assertEquals(24 * 60 + 2, r.save().trim().lines().size)
+        assertEquals(1.0, r.finished(10, 12).last().kwh, 1e-6)
     }
 
     @Test fun tripTakesEachReadingOnce() {

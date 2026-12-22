@@ -38,5 +38,7 @@ android/build/
 android/app/build/
 android/local.properties
 android/keystore.properties
+# The owner's AdMob IDs (see docs/android-app.md, Ads)
+android/ads.properties
 *.jks
 *.apk

@@ -11,6 +11,17 @@ val signing = Properties().apply {
     if (f.exists()) f.inputStream().use { load(it) }
 }
 
+// The owner's AdMob IDs live outside git too. Without them, and in every debug
+// build, Google's official test IDs are used, so forks never touch a real account.
+val ads = Properties().apply {
+    val f = rootProject.file("ads.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+val testAppId = "ca-app-pub-3940256099942544~3347511713"
+val testParked = "ca-app-pub-3940256099942544/9214589741"      // adaptive banner
+val testMoving = "ca-app-pub-3940256099942544/6300978111"      // fixed 320x50 banner
+fun quoted(v: String) = "\"" + v + "\""
+
 android {
     namespace = "app.maxus9.dash"
     compileSdk = 36
@@ -19,8 +30,8 @@ android {
         applicationId = "app.maxus9.dash"
         minSdk = 26
         targetSdk = 36
-        versionCode = 25
-        versionName = "0.18.0"
+        versionCode = 26
+        versionName = "0.19.0"
     }
     // github: APK on GitHub releases, installs its own updates (src/github).
     // play: AAB for Google Play, no updater and no install permissions (src/play).
@@ -38,20 +49,33 @@ android {
             keyPassword = signing.getProperty("storePassword")
         }
     }
+    buildFeatures { buildConfig = true }
     buildTypes {
+        debug {
+            manifestPlaceholders["admobAppId"] = testAppId
+            buildConfigField("String", "AD_PARKED", quoted(testParked))
+            buildConfigField("String", "AD_MOVING", quoted(testMoving))
+        }
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.findByName("release")
+            manifestPlaceholders["admobAppId"] = ads.getProperty("appId", testAppId)
+            buildConfigField("String", "AD_PARKED", quoted(ads.getProperty("parkedUnit", testParked)))
+            buildConfigField("String", "AD_MOVING", quoted(ads.getProperty("movingUnit", testMoving)))
         }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
 }
 
+kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
+
 dependencies {
+    // The only outside libraries: Google's banner ads and the consent form (EEA/UK).
+    implementation("com.google.android.gms:play-services-ads:25.6.0")
+    implementation("com.google.android.ump:user-messaging-platform:4.0.0")
     if (project.hasProperty("dashReview")) {
         testImplementation("org.robolectric:robolectric:4.14.1")
     }

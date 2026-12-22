@@ -26,8 +26,11 @@ class Flow private constructor(
         private const val STILL_RPM = 5.0           // a parked motor was seen at -1
         private const val STILL_KMH = 0.5
 
-        fun of(s: Snapshot?) = of(s?.powerKw, s?.get(Pid.DCDC_W)?.let { it / 1000 },
-            s?.get(Pid.MOTOR_RPM)?.let { abs(it) > STILL_RPM } ?: s?.get(Pid.SPEED)?.let { it > STILL_KMH })
+        fun of(s: Snapshot?) = of(s?.powerKw, s?.get(Pid.DCDC_W)?.let { it / 1000 }, moving(s))
+
+        /** From a fresh motor speed, else road speed. Null = not known (no link, stale or missing). */
+        fun moving(s: Snapshot?): Boolean? =
+            s?.get(Pid.MOTOR_RPM)?.let { abs(it) > STILL_RPM } ?: s?.get(Pid.SPEED)?.let { it > STILL_KMH }
 
         /** [kw] + = out of the pack. [moving] null = not known. */
         fun of(kw: Double?, aux: Double?, moving: Boolean?): Flow {

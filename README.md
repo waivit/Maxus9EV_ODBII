@@ -17,7 +17,7 @@ app for the car screen, two ESP32 devices and a set of Python scripts.
 Runs on an Android box or phone and talks to a Bluetooth ELM327. Classic adapters have
 been used in the car. A BLE adapter has read the car too, but coming back after
 the car was off is new in 0.15.0 and not tested yet. Written in
-Kotlin with no third-party libraries. Earlier names were EV Dash and MAXUS 9 Dash.
+Kotlin. The only outside libraries are Google's banner ads and consent form (from 0.19.0); nothing about the car is sent. See the [privacy policy](docs/privacy.md). Earlier names were EV Dash and MAXUS 9 Dash.
 
 - **One app, several cars:** everything about a car is in one data file, its
   [profile](docs/car-profiles.md). The MAXUS 9 is the first. A trial profile for the GAC

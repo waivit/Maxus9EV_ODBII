@@ -27,6 +27,7 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
@@ -43,6 +44,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import app.maxus9.dash.core.AdRule
 import app.maxus9.dash.core.Answer
 import app.maxus9.dash.core.Board
 import app.maxus9.dash.core.CheckResult
@@ -83,6 +85,9 @@ import app.maxus9.dash.core.TurnsPerKm
 import app.maxus9.dash.core.Uds
 import app.maxus9.dash.core.Verdict
 import app.maxus9.dash.core.Watch
+import com.google.android.ump.ConsentInformation
+import com.google.android.ump.ConsentRequestParameters
+import com.google.android.ump.UserMessagingPlatform
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -140,6 +145,10 @@ class MainActivity : Activity() {
     private var cellSpread: SpreadBar? = null
     private var tripBars: Bars? = null
     private var drivePanel: DrivePanel? = null
+    private val adSlot by lazy { AdSlot(this) }
+    /** When the car was first seen standing still without a break, 0 = not still. */
+    private var stillSince = 0L
+    private var privacyNeeded = false
     private var driveGauges: DriveGauges? = null
     private var driveBody: SwipeFrame? = null
     private var driveHeader: DriveStrip? = null
@@ -246,6 +255,7 @@ class MainActivity : Activity() {
         override fun run() {
             if (session.board != Board.DRIVE || driveValidity != driveValidity(snapshot)) showValues()
             showWatch()
+            updateAds()
             window.decorView.postDelayed(this, 1000)
         }
     }
@@ -279,6 +289,32 @@ class MainActivity : Activity() {
         checkIn = CheckIn(prefs) { line -> runOnUiThread { addLog(line) } }
         build()
         if (!hasPermission()) requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 1)
+        startAds()
+    }
+
+    /** Consent first (EEA/UK), then the ads SDK. Nothing about the car is involved. */
+    private fun startAds() {
+        if (!AdSlot.ENABLED) return
+        val info = UserMessagingPlatform.getConsentInformation(this)
+        fun ready() {
+            privacyNeeded = info.privacyOptionsRequirementStatus ==
+                ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED
+            if (info.canRequestAds()) adSlot.start()
+        }
+        info.requestConsentInfoUpdate(this, ConsentRequestParameters.Builder().build(), {
+            UserMessagingPlatform.loadAndShowConsentFormIfRequired(this) { ready() }
+        }, { ready() })
+        if (info.canRequestAds()) adSlot.start()       // consent from an earlier start
+    }
+
+    /** Banner size from motion; unknown counts as moving, see [AdRule]. */
+    private fun updateAds() {
+        val moving = Flow.moving(snapshot)
+        val now = SystemClock.elapsedRealtime()
+        if (moving == false) { if (stillSince == 0L) stillSince = now } else stillSince = 0L
+        val onDrive = page == Page.LIVE && session.board == Board.DRIVE
+        adSlot.show(AdRule.mode(reading, onDrive, moving, if (stillSince == 0L) 0L else now - stillSince,
+            target != null || kitRun != null))
     }
 
     /** The distance is learned per car. The first car keeps the names used before there were several. */
@@ -330,9 +366,11 @@ class MainActivity : Activity() {
         checkIn.runIfDue()
     }
 
-    override fun onResume() { super.onResume(); updater.onResume() }
+    override fun onResume() { super.onResume(); updater.onResume(); adSlot.resume() }
 
-    override fun onDestroy() { updater.close(); super.onDestroy() }
+    override fun onPause() { adSlot.pause(); super.onPause() }
+
+    override fun onDestroy() { updater.close(); adSlot.destroy(); super.onDestroy() }
 
     override fun onStop() {
         window.decorView.removeCallbacks(ticker)
@@ -496,7 +534,7 @@ class MainActivity : Activity() {
         Phase.NO_PROFILE -> setStatus("ELM327 connected · no profile for this car yet", AMBER)
     }.also { if (p == Phase.UNKNOWN_ADAPTER) fillBle() }.also { carLine?.update(carText()) }.also { if (p == Phase.WAITING) { snapshot = null; showValues() } }
 
-    private fun onSnapshot(s: Snapshot) { snapshot = s; trip.add(s); if (trip.fullMinutes != tripSaved) saveTrip(); record(s); showValues() }
+    private fun onSnapshot(s: Snapshot) { snapshot = s; trip.add(s); if (trip.fullMinutes != tripSaved) saveTrip(); record(s); showValues(); updateAds() }
 
     // ---------------------------- app update ----------------------------
 
@@ -1226,12 +1264,15 @@ class MainActivity : Activity() {
             Page.OBD -> obdView()
         }
         root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f).apply { setMargins(inset, dp(4), inset, dp(4)) })
+        (adSlot.parent as? ViewGroup)?.removeView(adSlot)
+        root.addView(adSlot, LinearLayout.LayoutParams(-1, -2))
         root.rule()
         root.addView(navigation())
         setContentView(root)
         setStatus(statusText, statusColor)
         updateBack()
         showValues()
+        updateAds()
     }
 
     private fun navigation() = (if (session.board == Board.DRIVE) DriveStrip(this) else LinearLayout(this)).apply {
@@ -2258,6 +2299,10 @@ class MainActivity : Activity() {
             textSize = 16f; setTextColor(MUTED); minHeight = dp(48)
             isChecked = checkIn.enabled
             setOnCheckedChangeListener { _, on -> checkIn.enabled = on; if (on) checkIn.runIfDue() }
+        }, LinearLayout.LayoutParams(-2, -2))
+        // Only where the consent rules apply (EEA/UK): change the ads choice made at the start.
+        if (privacyNeeded) log.addView(button("Privacy choices") {
+            UserMessagingPlatform.showPrivacyOptionsForm(this) {}
         }, LinearLayout.LayoutParams(-2, -2))
 
         val m = resources.displayMetrics

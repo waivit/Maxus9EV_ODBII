@@ -28,6 +28,7 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | – | New Drive page: moving energy flow, pack current, the same four readings for every car (0.16.0) | desk: pretend cars only. How smooth it is on the box: not seen yet |
 | – | Drive in two looks: Energy Flow or Gauges, switch in the header in landscape (0.17.0) | desk: pretend cars only. On the box: not seen yet |
 | – | New name EVLiveCheck and icon; Android 16 (API 36); separate GitHub and Play builds (0.18.0) | desk: pretend cars only. Back button and screen edges on Android 15/16: phone pending |
+| – | Banner ads: large when parked, small while driving, none on Drive while driving (0.19.0) | desk: rule unit-tested, Google test ads only. Phone and car pending |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
 
 Versions 0.1.0 and 0.2.0 send **read requests only**. From 0.3.0 the app can also
@@ -380,6 +381,36 @@ the same. The flavor-only files are in `app/src/github/` and `app/src/play/`.
 
 From 0.18.0 the app targets Android 16 (API 36). On Android 13 and later, Back
 inside the app goes to the previous page; on Live it leaves the app.
+
+## Ads (from 0.19.0)
+Both builds show one Google AdMob banner between the page and the tabs. Its size
+follows what the app knows about the car (`core/AdRule.kt`):
+
+| Situation | Banner |
+|---|---|
+| Stop pressed (not reading) | large |
+| The car stands still (motor speed, else road speed) for 10 s | large |
+| Moving, or not known: no link, a stale or missing value, still for less than 10 s | small (320×50) on every page except **Drive**, none on Drive |
+| A clear confirmation or a field kit run is on screen | none |
+
+- The large banner is an inline adaptive banner, at most 250 dp and 30 % of the
+  screen high. The small banner is paused once it has loaded, so it does not change
+  while moving. The banner stays the same across page changes.
+- Ad content is limited to PG. Where required (EEA/UK) a consent form shows first;
+  **Settings → Privacy choices** changes it.
+- **IDs.** Debug builds always use Google's test IDs. A release build reads
+  `android/ads.properties` (not in git): `appId=`, `parkedUnit=` and `movingUnit=`.
+  Without it, the release build also uses the test IDs and earns nothing.
+- **Owner's AdMob steps:** one app, two banner units ("parked", "moving"). Allow only
+  text and image on the moving unit, no video. Publish `app-ads.txt` on the website
+  of the Play listing.
+- Privacy policy: [`privacy.md`](privacy.md).
+
+**Data safety (Play Console), as far as the app itself goes:** no data about the
+car, location, contacts or files is collected or shared. Declared because of the ads
+SDK: device or other IDs (advertising ID), app interactions and diagnostics,
+collected and shared with Google for advertising and fraud prevention, encrypted in
+transit. Check Google's current list for the Mobile Ads SDK before submitting.
 
 ## Build
 JDK 17, Android command-line tools, platform 36, build-tools 36.0.0.

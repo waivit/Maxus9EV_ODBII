@@ -6,7 +6,7 @@ import java.net.URL
 /** Where the GitHub build's updater stands. The Play build stays [IDLE]. */
 enum class Update { IDLE, CHECKING, CURRENT, AVAILABLE, DOWNLOADING, INSTALLING }
 
-/** The only way the app opens a web address. Nothing about the car is ever sent. */
+/** How the app itself opens a web address. The ads SDK has its own. Nothing about the car is ever sent. */
 internal object Net {
     fun open(url: String) = (URL(url).openConnection() as HttpURLConnection).apply {
         connectTimeout = 15_000

@@ -30,6 +30,7 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | – | New name EVLiveCheck and icon; Android 16 (API 36); separate GitHub and Play builds (0.18.0) | desk: pretend cars only. Back button and screen edges on Android 15/16: phone pending |
 | – | Banner ads: large when parked, small while driving, none on Drive while driving (0.19.0) | desk: rule unit-tested, Google test ads only. Phone and car pending |
 | – | Paid "Remove ads" in Settings, Google Play Billing (0.20.0) | desk: decision unit-tested. A purchase needs a Play test track: pending |
+| – | Ad fixes found on a phone (0.20.1): large banner at most 120 dp and only on screens 600 dp high or more, no ads under 400 dp, "not offered yet" text | 0.20.0 tried on a Galaxy A37, Android 17, test ads: Back, screen edges and the ad rule worked |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
 
 Versions 0.1.0 and 0.2.0 send **read requests only**. From 0.3.0 the app can also
@@ -393,10 +394,12 @@ follows what the app knows about the car (`core/AdRule.kt`):
 | The car stands still (motor speed, else road speed) for 10 s | large |
 | Moving, or not known: no link, a stale or missing value, still for less than 10 s | small (320×50) on every page except **Drive**, none on Drive |
 | A clear confirmation or a field kit run is on screen | none |
+| The screen is less than 400 dp high, for example a phone in landscape (from 0.20.1) | none |
+| The screen is less than 600 dp high, for example the car box or a split screen (from 0.20.1) | small instead of large |
 
-- The large banner is an inline adaptive banner, at most 250 dp and 30 % of the
-  screen high. The small banner is paused once it has loaded, so it does not change
-  while moving. The banner stays the same across page changes.
+- The large banner is an inline adaptive banner, at most 120 dp and a quarter of
+  the screen high (250 dp in 0.20.0 squeezed the pages on a phone). The small
+  banner is paused once it has loaded, so it does not change while moving. The banner stays the same across page changes.
 - Ad content is limited to PG. Where required (EEA/UK) a consent form shows first;
   **Settings → Privacy choices** changes it.
 - **IDs.** Debug builds always use Google's test IDs. A release build reads
@@ -415,7 +418,8 @@ offered only on the Settings page ("Remove ads · price"), never next to the ban
   a refund brings the ads back. Without an answer (offline, no Play on the box) the
   saved value stays, so a buyer stays ad-free in the car.
 - Pending payments do not unlock. On a device without Google Play, Settings says the
-  purchase needs one.
+  purchase needs one. When Play has no product `remove_ads` yet, it says
+  "Remove ads is not offered yet" (from 0.20.1).
 - No server checks the purchase. A rooted device could fake it; accepted for now.
 - **Owner's steps:** a payments profile in Play Console; an in-app product
   `remove_ads` (one-time, not consumable) with its price; license testers; the app

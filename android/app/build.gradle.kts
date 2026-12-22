@@ -30,8 +30,8 @@ android {
         applicationId = "app.maxus9.dash"
         minSdk = 26
         targetSdk = 36
-        versionCode = 27
-        versionName = "0.20.0"
+        versionCode = 28
+        versionName = "0.20.1"
     }
     // github: APK on GitHub releases, installs its own updates (src/github).
     // play: AAB for Google Play, no updater and no install permissions (src/play).

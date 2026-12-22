@@ -7,8 +7,9 @@ import org.junit.Test
 
 class AdRuleTest {
     private fun mode(reading: Boolean = true, onDrive: Boolean = false, moving: Boolean? = null,
-                     still: Long = 0, blocked: Boolean = false, removed: Boolean = false) =
-        AdRule.mode(reading, onDrive, moving, still, blocked, removed)
+                     still: Long = 0, blocked: Boolean = false, removed: Boolean = false, short: Boolean = false,
+                     low: Boolean = false) =
+        AdRule.mode(reading, onDrive, moving, still, blocked, removed, short, low)
 
     @Test fun stopShowsLarge() {
         assertEquals(AdMode.LARGE, mode(reading = false))
@@ -36,6 +37,21 @@ class AdRuleTest {
     @Test fun confirmationOrKitRunHidesAll() {
         assertEquals(AdMode.NONE, mode(blocked = true, reading = false))
         assertEquals(AdMode.NONE, mode(blocked = true, moving = false, still = 60_000))
+    }
+
+    @Test fun shortScreenHidesAll() {
+        assertEquals(AdMode.NONE, mode(short = true, reading = false))
+        assertEquals(AdMode.NONE, mode(short = true, moving = false, still = 60_000))
+        assertEquals(AdMode.NONE, mode(short = true, moving = true))
+    }
+
+    @Test fun lowScreenGetsOnlyTheSmallBanner() {
+        // The car box (480 dp): parked shows the small banner, moving rules stay the same.
+        assertEquals(AdMode.SMALL, mode(low = true, reading = false))
+        assertEquals(AdMode.SMALL, mode(low = true, moving = false, still = 60_000))
+        assertEquals(AdMode.SMALL, mode(low = true, moving = true))
+        assertEquals(AdMode.NONE, mode(low = true, moving = true, onDrive = true))
+        assertEquals(AdMode.SMALL, mode(low = true, reading = false, onDrive = true))
     }
 
     @Test fun removedHidesAllEverywhere() {

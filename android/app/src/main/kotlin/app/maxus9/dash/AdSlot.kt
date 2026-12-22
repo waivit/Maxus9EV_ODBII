@@ -26,6 +26,12 @@ internal class AdSlot(context: Context) : LinearLayout(context) {
     private var shownMode = AdMode.NONE
     private var loaded = false
     private var hostPaused = false
+    /** Screen size the current AdView was made for: a new one after rotation or split screen. */
+    private var madeFor = ""
+    /** Review renders only: show an empty box this many dp high in place of an ad. */
+    internal var previewDp = 0
+        set(v) { field = v; preview() }
+    private val placeholder = View(context).apply { setBackgroundColor(Palette.PANEL) }
 
     init {
         orientation = VERTICAL
@@ -47,18 +53,27 @@ internal class AdSlot(context: Context) : LinearLayout(context) {
     }
 
     fun show(mode: AdMode) {
-        if (mode == wanted) return
+        if (mode == wanted && (view == null || madeFor == screen())) return
         wanted = mode
         apply()
     }
 
+    private fun preview() {
+        removeView(placeholder)
+        if (previewDp > 0) addView(placeholder, LayoutParams(-1, (previewDp * dp).toInt()))
+        visibility = if (previewDp > 0) VISIBLE else GONE
+    }
+
+    private fun screen() = resources.configuration.let { "${it.screenWidthDp}x${it.screenHeightDp}" }
+
     private fun apply() {
+        if (previewDp > 0) return
         val mode = if (started) wanted else AdMode.NONE
         visibility = if (mode == AdMode.NONE) GONE else VISIBLE
         val v = view
         when {
             mode == AdMode.NONE -> v?.pause()
-            v == null || shownMode != mode -> replace(mode)
+            v == null || shownMode != mode || madeFor != screen() -> replace(mode)
             mode == AdMode.LARGE && !hostPaused -> v.resume()
         }
     }
@@ -72,7 +87,8 @@ internal class AdSlot(context: Context) : LinearLayout(context) {
         v.setAdSize(if (mode == AdMode.SMALL) AdSize.BANNER else {
             val widthDp = (metrics.widthPixels / dp).toInt()
             val heightDp = (metrics.heightPixels / dp).toInt()
-            AdSize.getInlineAdaptiveBannerAdSize(widthDp, minOf(250, heightDp * 3 / 10))
+            // Large, but never more than 120 dp or a quarter of the screen (0.20.1, seen on a phone).
+            AdSize.getInlineAdaptiveBannerAdSize(widthDp, minOf(LARGE_MAX_DP, heightDp / 4))
         })
         v.adListener = object : AdListener() {
             override fun onAdLoaded() {
@@ -83,6 +99,7 @@ internal class AdSlot(context: Context) : LinearLayout(context) {
         addView(v, LayoutParams(-2, -2))
         view = v
         shownMode = mode
+        madeFor = screen()
         v.loadAd(AdRequest.Builder().build())
     }
 
@@ -97,6 +114,7 @@ internal class AdSlot(context: Context) : LinearLayout(context) {
     fun destroy() { view?.destroy(); view = null; shownMode = AdMode.NONE }
 
     companion object {
+        const val LARGE_MAX_DP = 120
         /** Off under Robolectric, so renders and tests never start the ads SDK. */
         val ENABLED = Build.FINGERPRINT != "robolectric"
     }

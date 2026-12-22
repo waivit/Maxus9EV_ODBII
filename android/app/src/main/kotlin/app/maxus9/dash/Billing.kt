@@ -24,6 +24,8 @@ sealed class Sale {
     object Loading : Sale()
     /** No Google Play here, or it could not be reached. */
     object Unavailable : Sale()
+    /** Play answered, but it has no product [Billing.PRODUCT] with a price (yet). */
+    object NotOffered : Sale()
     class ForSale(val price: String) : Sale()
     object Pending : Sale()
     object Owned : Sale()
@@ -111,7 +113,10 @@ internal class Billing(context: Context, private val prefs: SharedPreferences,
                 product = found.productDetailsList.firstOrNull()
                 if (result.responseCode != BillingClient.BillingResponseCode.OK || product == null)
                     log("billing: no product $PRODUCT (${result.debugMessage})")
-                set(product.forSale())
+                set(when {
+                    result.responseCode != BillingClient.BillingResponseCode.OK -> Sale.Unavailable
+                    else -> product?.forSale() ?: Sale.NotOffered       // Play has no such product yet
+                })
             }
         }
     }
@@ -128,8 +133,8 @@ internal class Billing(context: Context, private val prefs: SharedPreferences,
 
     fun close() { closed = true; client?.endConnection() }
 
-    private fun ProductDetails?.forSale(): Sale =
-        this?.oneTimePurchaseOfferDetails?.formattedPrice?.let { Sale.ForSale(it) } ?: Sale.Unavailable
+    private fun ProductDetails?.forSale(): Sale = if (this == null) Sale.Unavailable
+        else oneTimePurchaseOfferDetails?.formattedPrice?.let { Sale.ForSale(it) } ?: Sale.NotOffered
 
     private fun answer(a: PlayAnswer, s: Sale) {
         val now = RemoveAds.saved(a, removed)

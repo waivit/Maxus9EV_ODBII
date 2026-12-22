@@ -317,7 +317,9 @@ class MainActivity : Activity() {
         if (moving == false) { if (stillSince == 0L) stillSince = now } else stillSince = 0L
         val onDrive = page == Page.LIVE && session.board == Board.DRIVE
         adSlot.show(AdRule.mode(reading, onDrive, moving, if (stillSince == 0L) 0L else now - stillSince,
-            target != null || kitRun != null, billing.removed))
+            target != null || kitRun != null, billing.removed,
+            resources.configuration.screenHeightDp < AdRule.SHORT_DP,
+            resources.configuration.screenHeightDp < AdRule.LOW_DP))
     }
 
     /** "Remove ads" changed: the banner goes at once, Settings shows the new line. */
@@ -2321,6 +2323,7 @@ class MainActivity : Activity() {
             Sale.Owned -> log.line("Ads removed · thank you", GREEN)
             Sale.Unavailable -> if (AdSlot.ENABLED)
                 log.line("Ads can be removed with a purchase from a device with Google Play", MUTED)
+            Sale.NotOffered -> log.line("Remove ads is not offered yet", MUTED)
             Sale.Loading -> Unit
         }
 

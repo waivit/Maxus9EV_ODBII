@@ -16,9 +16,11 @@ object AdRule {
      * [moving] = [Flow.moving] of the latest snapshot, null if not known.
      * [stillForMs] = how long [moving] has been false without a break.
      * [blocked] = a clear confirmation or a field kit run is on screen.
+     * [removed] = the user bought "Remove ads".
      */
-    fun mode(reading: Boolean, onDrive: Boolean, moving: Boolean?, stillForMs: Long, blocked: Boolean): AdMode = when {
-        blocked -> AdMode.NONE
+    fun mode(reading: Boolean, onDrive: Boolean, moving: Boolean?, stillForMs: Long, blocked: Boolean,
+             removed: Boolean = false): AdMode = when {
+        removed || blocked -> AdMode.NONE
         !reading -> AdMode.LARGE
         moving == false && stillForMs >= STILL_MS -> AdMode.LARGE
         onDrive -> AdMode.NONE

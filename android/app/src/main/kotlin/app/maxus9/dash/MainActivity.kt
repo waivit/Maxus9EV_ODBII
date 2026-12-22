@@ -149,6 +149,7 @@ class MainActivity : Activity() {
     /** When the car was first seen standing still without a break, 0 = not still. */
     private var stillSince = 0L
     private var privacyNeeded = false
+    private lateinit var billing: Billing
     private var driveGauges: DriveGauges? = null
     private var driveBody: SwipeFrame? = null
     private var driveHeader: DriveStrip? = null
@@ -287,14 +288,16 @@ class MainActivity : Activity() {
         recorder = Recorder(applicationContext, ::addLog)
         files = FieldFiles(applicationContext) { line -> runOnUiThread { addLog(line) } }
         checkIn = CheckIn(prefs) { line -> runOnUiThread { addLog(line) } }
+        billing = Billing(applicationContext, prefs, { line -> runOnUiThread { addLog(line) } }, ::onBilling)
         build()
         if (!hasPermission()) requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 1)
+        billing.start()
         startAds()
     }
 
     /** Consent first (EEA/UK), then the ads SDK. Nothing about the car is involved. */
     private fun startAds() {
-        if (!AdSlot.ENABLED) return
+        if (!AdSlot.ENABLED || billing.removed) return    // bought: no ads SDK, no consent form
         val info = UserMessagingPlatform.getConsentInformation(this)
         fun ready() {
             privacyNeeded = info.privacyOptionsRequirementStatus ==
@@ -314,7 +317,13 @@ class MainActivity : Activity() {
         if (moving == false) { if (stillSince == 0L) stillSince = now } else stillSince = 0L
         val onDrive = page == Page.LIVE && session.board == Board.DRIVE
         adSlot.show(AdRule.mode(reading, onDrive, moving, if (stillSince == 0L) 0L else now - stillSince,
-            target != null || kitRun != null))
+            target != null || kitRun != null, billing.removed))
+    }
+
+    /** "Remove ads" changed: the banner goes at once, Settings shows the new line. */
+    private fun onBilling() {
+        updateAds()
+        if (page == Page.INFO && target == null) build()
     }
 
     /** The distance is learned per car. The first car keeps the names used before there were several. */
@@ -370,7 +379,7 @@ class MainActivity : Activity() {
 
     override fun onPause() { adSlot.pause(); super.onPause() }
 
-    override fun onDestroy() { updater.close(); adSlot.destroy(); super.onDestroy() }
+    override fun onDestroy() { updater.close(); adSlot.destroy(); billing.close(); super.onDestroy() }
 
     override fun onStop() {
         window.decorView.removeCallbacks(ticker)
@@ -2304,6 +2313,16 @@ class MainActivity : Activity() {
         if (privacyNeeded) log.addView(button("Privacy choices") {
             UserMessagingPlatform.showPrivacyOptionsForm(this) {}
         }, LinearLayout.LayoutParams(-2, -2))
+        // "Remove ads" lives only here, never next to the banner.
+        when (val sale = billing.sale) {
+            is Sale.ForSale -> log.addView(button("Remove ads · ${sale.price}") { billing.buy(this) },
+                LinearLayout.LayoutParams(-2, -2))
+            Sale.Pending -> log.line("Payment pending: ads go when Google Play confirms it", AMBER)
+            Sale.Owned -> log.line("Ads removed · thank you", GREEN)
+            Sale.Unavailable -> if (AdSlot.ENABLED)
+                log.line("Ads can be removed with a purchase from a device with Google Play", MUTED)
+            Sale.Loading -> Unit
+        }
 
         val m = resources.displayMetrics
         val c = resources.configuration

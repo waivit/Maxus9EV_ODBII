@@ -22,6 +22,9 @@ from the GitHub releases of this repository and from Google Play.
   requires it (for example in the EEA and the UK), the app first asks for your
   consent. You can change that choice later with **Settings → Privacy choices**.
   Google's policy: https://policies.google.com/technologies/partner-sites
+- **Remove ads.** The purchase is made and paid in Google Play, under Google's terms.
+  The app only keeps "ads removed: yes/no" on the device and asks Google Play at
+  each start whether the purchase still exists. After it, the ads SDK no longer runs.
 
 GitHub and Google see your IP address, as with any web page.
 

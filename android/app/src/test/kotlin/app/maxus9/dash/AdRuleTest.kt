@@ -7,7 +7,8 @@ import org.junit.Test
 
 class AdRuleTest {
     private fun mode(reading: Boolean = true, onDrive: Boolean = false, moving: Boolean? = null,
-                     still: Long = 0, blocked: Boolean = false) = AdRule.mode(reading, onDrive, moving, still, blocked)
+                     still: Long = 0, blocked: Boolean = false, removed: Boolean = false) =
+        AdRule.mode(reading, onDrive, moving, still, blocked, removed)
 
     @Test fun stopShowsLarge() {
         assertEquals(AdMode.LARGE, mode(reading = false))
@@ -35,5 +36,12 @@ class AdRuleTest {
     @Test fun confirmationOrKitRunHidesAll() {
         assertEquals(AdMode.NONE, mode(blocked = true, reading = false))
         assertEquals(AdMode.NONE, mode(blocked = true, moving = false, still = 60_000))
+    }
+
+    @Test fun removedHidesAllEverywhere() {
+        assertEquals(AdMode.NONE, mode(removed = true, reading = false))
+        assertEquals(AdMode.NONE, mode(removed = true, moving = false, still = 60_000))
+        assertEquals(AdMode.NONE, mode(removed = true, moving = true))
+        assertEquals(AdMode.NONE, mode(removed = true, moving = true, onDrive = true))
     }
 }

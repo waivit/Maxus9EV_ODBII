@@ -29,6 +29,7 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | – | Drive in two looks: Energy Flow or Gauges, switch in the header in landscape (0.17.0) | desk: pretend cars only. On the box: not seen yet |
 | – | New name EVLiveCheck and icon; Android 16 (API 36); separate GitHub and Play builds (0.18.0) | desk: pretend cars only. Back button and screen edges on Android 15/16: phone pending |
 | – | Banner ads: large when parked, small while driving, none on Drive while driving (0.19.0) | desk: rule unit-tested, Google test ads only. Phone and car pending |
+| – | Paid "Remove ads" in Settings, Google Play Billing (0.20.0) | desk: decision unit-tested. A purchase needs a Play test track: pending |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
 
 Versions 0.1.0 and 0.2.0 send **read requests only**. From 0.3.0 the app can also
@@ -406,11 +407,25 @@ follows what the app knows about the car (`core/AdRule.kt`):
   of the Play listing.
 - Privacy policy: [`privacy.md`](privacy.md).
 
+**Remove ads (from 0.20.0).** A one-time Google Play purchase, product `remove_ads`,
+offered only on the Settings page ("Remove ads · price"), never next to the banner.
+- After the purchase the banner is gone at once. From the next start the ads SDK and
+  the consent form are not started at all.
+- The app keeps only "ads removed: yes/no" on the device. Each start asks Play again:
+  a refund brings the ads back. Without an answer (offline, no Play on the box) the
+  saved value stays, so a buyer stays ad-free in the car.
+- Pending payments do not unlock. On a device without Google Play, Settings says the
+  purchase needs one.
+- No server checks the purchase. A rooted device could fake it; accepted for now.
+- **Owner's steps:** a payments profile in Play Console; an in-app product
+  `remove_ads` (one-time, not consumable) with its price; license testers; the app
+  in an internal test track before the first test purchase.
+
 **Data safety (Play Console), as far as the app itself goes:** no data about the
 car, location, contacts or files is collected or shared. Declared because of the ads
 SDK: device or other IDs (advertising ID), app interactions and diagnostics,
 collected and shared with Google for advertising and fraud prevention, encrypted in
-transit. Check Google's current list for the Mobile Ads SDK before submitting.
+transit. From 0.20.0 also purchase history (Google Play Billing), for app functionality. Check Google's current list for the Mobile Ads SDK before submitting.
 
 ## Build
 JDK 17, Android command-line tools, platform 36, build-tools 36.0.0.

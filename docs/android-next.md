@@ -1,4 +1,4 @@
-# EV Dash: what is left to do
+# Remaining work for EVLiveCheck
 
 Updated 2026-12-16. Basis: findings notes 17 and 18.
 

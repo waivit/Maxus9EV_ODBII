@@ -1,6 +1,6 @@
 # Working on this repo with Claude
 
-EV Dash is an Android app that shows live data of electric cars through an ELM327 adapter.
+EVLiveCheck (earlier EV Dash) is an Android app that shows live data of electric cars through an ELM327 adapter.
 The repo also holds ESP32 firmware and Python tools. It is **public**.
 
 ## Read first

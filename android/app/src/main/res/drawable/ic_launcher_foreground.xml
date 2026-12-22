@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Center the same 64-unit dashboard mark in the adaptive icon's 108-unit layer. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:inset="20.38%"
+    android:drawable="@drawable/ic_ev_live_check" />

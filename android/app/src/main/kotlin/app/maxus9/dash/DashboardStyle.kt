@@ -29,6 +29,21 @@ internal object Palette {
 internal class DashIcons(private val context: Context) {
     private val glyphs = mutableMapOf<Pair<Int, Int>, Bitmap>()
     private var density = 0f
+    private var brand: Bitmap? = null
+
+    /** Draw the launcher vector once at the exact size of the header slot. */
+    fun brand(): Drawable {
+        val metrics = context.resources.displayMetrics
+        val size = (28 * metrics.density).toInt()
+        val bitmap = brand?.takeIf { it.width == size && it.density == metrics.densityDpi }
+            ?: Bitmap.createBitmap(metrics, size, size, Bitmap.Config.ARGB_8888).also {
+                val mark = checkNotNull(context.getDrawable(R.drawable.ic_ev_live_check))
+                mark.setBounds(0, 0, size, size)
+                mark.draw(Canvas(it))
+                brand = it
+            }
+        return BitmapDrawable(context.resources, bitmap).apply { setBounds(0, 0, size, size) }
+    }
 
     fun get(index: Int, tint: Int): Drawable {
         val metrics = context.resources.displayMetrics
@@ -36,7 +51,7 @@ internal class DashIcons(private val context: Context) {
             glyphs.clear()
             density = metrics.density
         }
-        val size = (when (index) { 7 -> 28; HEART -> 40; in 8..20 -> 19; else -> 22 } * density).toInt()
+        val size = (when (index) { HEART -> 40; in 8..20 -> 19; else -> 22 } * density).toInt()
         val glyph = glyphs.getOrPut(index to tint) {
             val bitmap = Bitmap.createBitmap(metrics, size, size, Bitmap.Config.ARGB_8888)
             val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -131,7 +146,6 @@ internal class DashIcons(private val context: Context) {
                     addRect(-10f, -7f, 10f, 7f, Path.Direction.CW)
                     stroke(-10,7,10,-7); stroke(-7,-3,-3,-3); stroke(-5,-5,-5,-1); stroke(3,3,7,3)
                 }
-                7 -> stroke(-11,6,-5,-6,0,6,5,-6,11,6)
                 HEART -> {
                     stroke(0,9,-8,1)
                     cubicTo(-14f,-6f,-5f,-12f,0f,-6f)

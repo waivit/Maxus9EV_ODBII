@@ -1,6 +1,6 @@
 # Car profiles
 
-EV Dash keeps everything about one car in one data file:
+EVLiveCheck stores each car's profile in
 `android/app/src/main/assets/cars/<id>.json`. The screens, the timing, the trip and the
 safety rules are shared by all cars. There are three: `maxus9.json`; `aionv.json`, which is
 a trial; and `other.json`, "Other car", for a car without a profile (from 0.13.0).

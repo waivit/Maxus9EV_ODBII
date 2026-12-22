@@ -13,11 +13,11 @@ app for the car screen, two ESP32 devices and a set of Python scripts.
 > **Unofficial.** Not affiliated with SAIC, MAXUS or MG. Tested on one car. You use
 > it at your own risk. It does not replace a workshop.
 
-## EV Dash, the Android app
+## EVLiveCheck, the Android app
 Runs on an Android box or phone and talks to a Bluetooth ELM327. Classic adapters have
 been used in the car. A BLE adapter has read the car too, but coming back after
 the car was off is new in 0.15.0 and not tested yet. Written in
-Kotlin with no third-party libraries. Until 0.8.2 it was called MAXUS 9 Dash.
+Kotlin with no third-party libraries. Earlier names were EV Dash and MAXUS 9 Dash.
 
 - **One app, several cars:** everything about a car is in one data file, its
   [profile](docs/car-profiles.md). The MAXUS 9 is the first. A trial profile for the GAC

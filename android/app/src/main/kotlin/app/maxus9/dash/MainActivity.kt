@@ -1159,7 +1159,7 @@ class MainActivity : Activity() {
             setTextColor(if (car.trial) AMBER else Color.WHITE)
             textSize = if (phone() || compactBar) 14f else 17f
             typeface = Typeface.DEFAULT_BOLD
-            setCompoundDrawables(icons.get(7, BLUE), null, null, null)
+            setCompoundDrawables(icons.brand(), null, null, null)
             compoundDrawablePadding = dp(8)
             if (switchable) {
                 maxLines = 1

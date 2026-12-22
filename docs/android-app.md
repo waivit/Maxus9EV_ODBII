@@ -1,4 +1,4 @@
-# EV Dash: Android app on the car screen
+# EVLiveCheck on the car screen
 
 Runs on the Carlinkit Android box and talks to the ELM327 directly over
 Bluetooth SPP. No ESP32 and no phone are needed. Source: [`../android/`](../android/).
@@ -98,8 +98,9 @@ learned distance are kept per car, see Energy cons.
 A `*` marks a value that was not confirmed in a car (from 0.12.0). A trial car does
 not get it, because none of its values are confirmed.
 
-**Look (from 0.12.0).** The app icon is a plain "M" line on navy, the same mark as in the
-top bar, with a one-colour version for themed icons. Values on Overview and Drive have a
+**Look.** The app icon and top bar show a blue car outline with a mint pulse that
+ends in a check mark. Themed icons use the same silhouette in one colour.
+Values on Overview and Drive have a
 small symbol and short names. The motor speed dial is full at 10,000 rpm: a display
 scale, not the motor's limit. The number keeps its sign.
 

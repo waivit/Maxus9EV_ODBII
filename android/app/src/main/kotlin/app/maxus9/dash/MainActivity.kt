@@ -140,6 +140,11 @@ class MainActivity : Activity() {
     private var cellSpread: SpreadBar? = null
     private var tripBars: Bars? = null
     private var drivePanel: DrivePanel? = null
+    private var driveGauges: DriveGauges? = null
+    private var driveBody: SwipeFrame? = null
+    private var driveHeader: DriveStrip? = null
+    private var driveMetrics: DriveStrip? = null
+    private var driveValidity = 0
     private var socBar: Gauge? = null
     private val moduleViews = mutableListOf<ModuleCell>()
     private var logView: TextView? = null
@@ -228,9 +233,21 @@ class MainActivity : Activity() {
     private val adapter: BluetoothAdapter?
         get() = (getSystemService(BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
 
-    /** Redraws once a second so values that went stale turn into "--". */
+    // New snapshots are always bound immediately. On a timer tick only expiry can
+    // change a Drive reading. Use Snapshot's own clock and per-car validity rules.
+    private fun driveValidity(s: Snapshot?): Int {
+        if (s == null) return 0
+        var mask = 0
+        for (pid in DRIVE_READINGS) mask = (mask shl 1) or if (s[pid] != null) 1 else 0
+        return mask
+    }
+
     private val ticker = object : Runnable {
-        override fun run() { showValues(); showWatch(); window.decorView.postDelayed(this, 1000) }
+        override fun run() {
+            if (session.board != Board.DRIVE || driveValidity != driveValidity(snapshot)) showValues()
+            showWatch()
+            window.decorView.postDelayed(this, 1000)
+        }
     }
 
     private val btState = object : BroadcastReceiver() {
@@ -1054,6 +1071,7 @@ class MainActivity : Activity() {
     private fun stamp(pattern: String, at: Date) = SimpleDateFormat(pattern, Locale.US).format(at)
 
     private fun setStatus(text: String, color: Int) {
+        if (text != statusText || color != statusColor) driveHeader?.discardImage()
         statusText = text; statusColor = color
         status.update(if (text == "Reading from the car") "●  LIVE" else "●  $text", color)
     }
@@ -1097,6 +1115,10 @@ class MainActivity : Activity() {
         cellSpread = null
         tripBars = null
         drivePanel = null
+        driveGauges = null
+        driveBody = null
+        driveHeader = null
+        driveMetrics = null
         socBar = null
         tiles.clear()
         moduleViews.clear()
@@ -1112,7 +1134,8 @@ class MainActivity : Activity() {
             fitsSystemWindows = true
         }
         val inset = dp(if (phone()) 16 else if (roomy()) 36 else 20)
-        val bar = LinearLayout(this).apply {
+        val bar = (if (session.board == Board.DRIVE) DriveStrip(this).also { driveHeader = it }
+            else LinearLayout(this)).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(inset, 0, inset, 0)
         }
@@ -1126,27 +1149,42 @@ class MainActivity : Activity() {
             Page.WATCH -> "Watch"
             Page.OBD -> "Standard OBD"
         }
-        bar.addView(TextView(this).apply {
+        val switchable = session.board == Board.DRIVE && landscape()
+        val gauges = switchable && prefs.getBoolean(DRIVE_GAUGES, false)
+        val compactBar = switchable && resources.configuration.screenWidthDp < 740
+        val heading = TextView(this).apply {
             val name = car.name.replace(" ", "  ")
             val shown = if (car.trial) "${car.name} · trial" else name
-            text = if (phone()) shown else "$shown      /      $title"
+            text = if (phone() || compactBar) shown else "$shown      /      $title"
             setTextColor(if (car.trial) AMBER else Color.WHITE)
-            textSize = if (phone()) 14f else 17f
+            textSize = if (phone() || compactBar) 14f else 17f
             typeface = Typeface.DEFAULT_BOLD
             setCompoundDrawables(icons.get(7, BLUE), null, null, null)
             compoundDrawablePadding = dp(8)
-        })
+            if (switchable) {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }
+        }
+        if (switchable) {
+            bar.addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
+            bar.addView(driveModes(gauges))
+        } else bar.addView(heading)
         status = TextView(this).apply {
-            textSize = if (phone()) 13f else 16f
+            textSize = if (phone() || compactBar) 13f else 16f
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             setPadding(dp(8), 0, dp(10), 0)
         }
-        bar.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
-        bar.addView(button(if (reading) "Stop" else "Read") { setReading(!reading) }.apply { isEnabled = !busy })
+        val actions = if (switchable) LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            bar.addView(this, LinearLayout.LayoutParams(0, -2, 1f))
+        } else bar
+        actions.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
+        actions.addView(button(if (reading) "Stop" else "Read") { setReading(!reading) }.apply { isEnabled = !busy })
         root.addView(bar, LinearLayout.LayoutParams(-1, -2))
         root.rule()
         val body = when (page) {
-            Page.LIVE -> liveView()
+            Page.LIVE -> liveView(gauges)
             Page.DIAG -> diagView()
             Page.INFO -> infoView()
             Page.KIT -> kitView()
@@ -1163,7 +1201,7 @@ class MainActivity : Activity() {
         showValues()
     }
 
-    private fun navigation() = LinearLayout(this).apply {
+    private fun navigation() = (if (session.board == Board.DRIVE) DriveStrip(this) else LinearLayout(this)).apply {
         val selected = when (page) {
             Page.LIVE -> board
             Page.DETAIL -> 0                    // opened from the overview
@@ -1212,14 +1250,80 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun liveView(): View {
+    private fun switchDriveMode(gauges: Boolean) {
+        val body = driveBody ?: return
+        prefs.edit().putBoolean(DRIVE_GAUGES, gauges).apply()
+        // Keep the status, swipe target, navigation, reader and current snapshot.
+        body.removeAllViews()
+        driveMetrics = null
+        drivePanel = null
+        motorDial = null
+        driveGauges = null
+        tiles.clear()
+        lastTemps = null
+        lastRegen = null
+        body.addView(if (gauges) gaugesView() else mainView(true))
+        showValues()
+    }
+
+    private fun driveModes(gauges: Boolean) = LinearLayout(this).apply {
+        val widthDp = resources.configuration.screenWidthDp
+        background = panel()
+        val choices = ArrayList<(Boolean) -> Unit>(2)
+        fun option(label: String, dial: Boolean) {
+            val item = button(label) {
+                if (driveBody != null && (driveGauges != null) != dial) {
+                    switchDriveMode(dial)
+                    choices.forEach { it(dial) }
+                    driveHeader?.discardImage()
+                }
+            }.apply {
+                maxLines = 1
+                val normal = background
+                val selected = android.graphics.drawable.InsetDrawable(panel().apply {
+                    setColor(PICKED)
+                    setStroke(dp(1), BLUE)
+                }, dp(3))
+                textSize = if (widthDp >= 740) 15f else 13f
+                val pad = dp(if (widthDp >= 740) 14 else if (widthDp < 500) 11 else 6)
+                choices.add { mode ->
+                    val active = dial == mode
+                    val tint = if (active) BLUE else MUTED
+                    isSelected = active
+                    background = if (active) selected else normal
+                    setTextColor(tint)
+                    setPadding(pad, 0, pad, 0)
+                    if (widthDp >= 740 || widthDp < 500) {
+                        setCompoundDrawables(icons.get(if (dial) 0 else DashIcons.FLOW, tint), null, null, null)
+                    }
+                }
+                choices.last()(gauges)
+                if (widthDp >= 740) compoundDrawablePadding = dp(6)
+                if (widthDp < 500) {
+                    contentDescription = label
+                    tooltipText = label
+                    text = ""
+                    minimumWidth = dp(44)
+                    minWidth = dp(44)
+                }
+            }
+            addView(item, LinearLayout.LayoutParams(-2, dp(46)))
+        }
+        option("Energy Flow", false)
+        option("Gauges", true)
+    }
+
+    private fun liveView(gauges: Boolean): View {
         val body = when (BOARDS[board].first) {
             Board.BATTERY -> batteryView()
-            Board.DRIVE -> mainView(true)
+            Board.DRIVE -> if (gauges) gaugesView() else mainView(true)
             Board.TRIP -> tripView()
             else -> mainView()
         }
-        return SwipeFrame(this) { step -> showBoard(board + step) }.apply { addView(body) }
+        return SwipeFrame(this) { step -> showBoard(board + step) }.apply {
+            addView(body)
+            if (session.board == Board.DRIVE) driveBody = this
+        }
     }
 
     /** The page a tab opens. A second press on Settings goes back to it from the field kit. */
@@ -1240,6 +1344,11 @@ class MainActivity : Activity() {
 
     private fun wide() = resources.configuration.let { it.screenWidthDp >= it.screenHeightDp }
 
+    // A short portrait window can use the compact Flow layout, but never the twin dials.
+    private fun landscape() = resources.configuration.let {
+        it.orientation == Configuration.ORIENTATION_LANDSCAPE && it.screenWidthDp > it.screenHeightDp
+    }
+
     /** A narrow part of a split car screen: no room for the tall layout of a phone. */
     private fun tight() = phone() && resources.configuration.screenHeightDp < 600
 
@@ -1254,12 +1363,30 @@ class MainActivity : Activity() {
     private fun LinearLayout.cell(view: View, weight: Float = 1f) =
         addView(view, LinearLayout.LayoutParams(0, -1, weight))
 
-    private fun grid(keys: List<Pair<String, String>>, columns: Int, size: Int) = column().apply {
+    private fun grid(keys: List<Pair<String, String>>, columns: Int, size: Int) =
+        (if (session.board == Board.DRIVE && !car.has(Pid.SPEED)) {
+            DriveStrip(this).also { driveMetrics = it; it.orientation = LinearLayout.VERTICAL }
+        } else column()).apply {
         for (row in keys.chunked(columns)) {
             val line = LinearLayout(context)
             for ((key, label) in row) line.cell(tile(key, size, label))
             section(line, 1f)
         }
+    }
+
+    private fun gaugesView(): View {
+        val lower = DriveStrip(this).also { driveMetrics = it }
+        val narrow = resources.configuration.screenWidthDp < 700
+        for ((key, label) in listOf(batteryTempTile, motorTempTile, regenTile)) {
+            val title = (if (narrow) label.removeSuffix(" temp") else label) + star(*NEEDS.getValue(key))
+            lower.cell(tile(key, if (roomy()) 25 else 20, title, compact = true),
+                if (key == T_TEMP) 1.36f else 1f)
+        }
+        val star = star(Pid.DCDC_W)
+        val warning = if (star.isEmpty()) null else note("* 12 V reading & path unverified").apply {
+            gravity = Gravity.CENTER
+        }
+        return DriveGauges(this, car, star, icons, lower, warning).also { driveGauges = it }
     }
 
     /** Overview: a parked car and the values that change slowly. Drive: what changes while driving. */
@@ -1578,7 +1705,7 @@ class MainActivity : Activity() {
         setAutoSizeTextTypeUniformWithConfiguration(10, limit, 2, TypedValue.COMPLEX_UNIT_SP)
     }
 
-    private fun tile(key: String, most: Int, label: String = key) = column().apply {
+    private fun tile(key: String, most: Int, label: String = key, compact: Boolean = false) = column().apply {
         val hero = most >= 100
         val dash = session.board == Board.MAIN || session.board == Board.DRIVE
         val health = key == T_SOH
@@ -1596,10 +1723,11 @@ class MainActivity : Activity() {
             T_SPEED -> 0
             else -> null
         }
-        setPadding(dp(4), dp(if (hero) 10 else 4), dp(5), dp(4))
-        val limit = if (health) 23 else if (phone()) 14 else 17
+        if (compact) setPadding(dp(2), dp(3), dp(2), dp(2))
+        else setPadding(dp(4), dp(if (hero) 10 else 4), dp(5), dp(4))
+        val limit = if (compact) (if (roomy()) 16 else 13) else if (health) 23 else if (phone()) 14 else 17
         val name = if (symbol != null && !health && !hero) {
-            MetricCaption(context, label, icons.get(symbol, if (key == T_REGEN || key == T_SOC) GREEN else BLUE), limit)
+            MetricCaption(context, label, icons.get(symbol, if (key == T_REGEN || key == T_SOC) GREEN else BLUE), limit, centered = compact)
         } else fitted(limit).apply {
             text = label
             setTextColor(MUTED)
@@ -1609,11 +1737,12 @@ class MainActivity : Activity() {
                 compoundDrawablePadding = dp(6)
             }
         }
-        val value = Readout(context, most, health, if (dash && !hero) .62f else .38f)
+        val value = Readout(context, most, health || compact, if (dash && !hero) .62f else .38f)
         if (health) {
             gravity = Gravity.CENTER_HORIZONTAL
             addView(name, LinearLayout.LayoutParams(-2, dp(40)))
-        } else addView(name, LinearLayout.LayoutParams(-1, dp(if (phone()) 20 else 24)))
+        } else if (compact) section(name, .65f)
+        else addView(name, LinearLayout.LayoutParams(-1, dp(if (phone()) 20 else 24)))
         section(value, 1f)
         if (key == T_SOC) {
             socBar = Gauge(context, listOf(0, 50, 100), GREEN, GREEN).also {
@@ -1635,6 +1764,7 @@ class MainActivity : Activity() {
 
     private fun showValues() {
         val s = snapshot
+        if (session.board == Board.DRIVE) driveValidity = driveValidity(s)
         when (session.board) {
             Board.IDLE -> return
             Board.TEST -> return showTest(s)
@@ -1656,9 +1786,12 @@ class MainActivity : Activity() {
             set(T_TEMP, temperatures?.let { (lo, hi) -> "%.1f–%.1f".fmt(lo, hi) }, units = " °C")
         }
         if (session.board == Board.DRIVE) {
-            drivePanel?.show(s)
-            motorDial?.show(s?.get(Pid.MOTOR_RPM))
-            metric(T_SPEED, s?.get(Pid.SPEED), units = " km/h") { "%.0f".fmt(it) }
+            val gauges = driveGauges
+            if (gauges != null) gauges.show(s) else {
+                drivePanel?.show(s)
+                motorDial?.show(s?.get(Pid.MOTOR_RPM))
+                metric(T_SPEED, s?.get(Pid.SPEED), units = " km/h") { "%.0f".fmt(it) }
+            }
             metric(T_MOTOR_TEMP, s?.get(Pid.MOTOR_TEMP), units = " °C") { "%.0f".fmt(it) }
             val level = s?.get(Pid.REGEN)?.toInt()
             if (lastRegen != level || level == null) {
@@ -1693,7 +1826,9 @@ class MainActivity : Activity() {
     private fun known(key: String) = !car.generic && car.has(*NEEDS[key] ?: emptyArray())
 
     private fun set(key: String, text: String?, color: Int = Color.WHITE, units: String = "") {
-        tiles[key]?.value?.show(text ?: if (known(key)) "--" else NO_DATA, if (text == null) MUTED else color, if (text == null) "" else units)
+        val value = tiles[key]?.value ?: return
+        if (value.show(text ?: if (known(key)) "--" else NO_DATA, if (text == null) MUTED else color,
+                if (text == null) "" else units)) driveMetrics?.discardImage()
     }
 
     private fun LinearLayout.line(t: String, color: Int = Color.WHITE, size: Float = 16f) =
@@ -2175,6 +2310,9 @@ class MainActivity : Activity() {
     private fun String.fmt(vararg a: Any) = String.format(Locale.US, this, *a)
 
     private companion object {
+        const val DRIVE_GAUGES = "driveGauges"
+        val DRIVE_READINGS = arrayOf(Pid.CURRENT, Pid.PACK_V, Pid.MOTOR_RPM, Pid.SPEED,
+            Pid.SOC, Pid.DCDC_W, Pid.TEMP_LO, Pid.TEMP_HI, Pid.MOTOR_TEMP, Pid.REGEN)
         const val FIRST_CAR = "maxus9"
         const val ASK_FIND = 2
         val HINTS = listOf("OBD", "ELM", "VLINK", "V-LINK")

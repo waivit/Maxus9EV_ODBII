@@ -1,3 +1,5 @@
+@file:Suppress("ViewConstructor") // The dashboard creates these views in Kotlin with a car profile.
+
 package app.maxus9.dash
 
 import android.animation.ValueAnimator
@@ -16,16 +18,33 @@ import app.maxus9.dash.core.Flow
 import app.maxus9.dash.core.Flow.Kind
 
 /** Only this strip animates. It never calls back into the reader or the rest of the dashboard. */
-internal class FlowWire(context: Context) : View(context), Runnable {
+internal class FlowWire(context: Context, private val motion: DriveMotion? = null) : View(context), Runnable {
     private val dp = resources.displayMetrics.density
     private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
-    private var track: Bitmap? = null
-    private val main = PathMeasure()
-    private val branch = PathMeasure()
-    private val inlet = PathMeasure()
+    // Keep the two most recent geometries (normally traction and split regen).
+    // Timing and phase are live state, never stored with the pixels.
+    private class Track {
+        val measure = PathMeasure()
+        var length = 0f
+            private set
+
+        fun setPath(path: Path) {
+            measure.setPath(path, false)
+            length = measure.length
+        }
+    }
+
+    private class Route(val bitmap: Bitmap) {
+        var key = -1
+        val main = Track()
+        val branch = Track()
+        val inlet = Track()
+    }
+    private var track: Route? = null
+    private var previous: Route? = null
     private val dashed = DashPathEffect(floatArrayOf(6*dp, 7*dp), 0f)
     private val transform = Matrix()
     private val filter = Paint(Paint.FILTER_BITMAP_FLAG)
@@ -60,7 +79,7 @@ internal class FlowWire(context: Context) : View(context), Runnable {
             bottom = lower
             period = ms
             started = SystemClock.uptimeMillis()
-            rebuild()
+            selectRoute()
             invalidate()
         }
         schedule()
@@ -82,7 +101,8 @@ internal class FlowWire(context: Context) : View(context), Runnable {
         val animate = visible && moving && ValueAnimator.areAnimatorsEnabled()
         if (scheduled == animate) return
         scheduled = animate
-        if (animate) postDelayed(this, 64L) else removeCallbacks(this)
+        if (motion != null) motion.wire(if (animate) this else null)
+        else if (animate) postDelayed(this, 64L) else removeCallbacks(this)
     }
 
     override fun run() {
@@ -92,12 +112,28 @@ internal class FlowWire(context: Context) : View(context), Runnable {
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        track = if (w > 0 && h > 0) dashboardBitmap(resources, w, h) else null
-        rebuild()
+        previous = null
+        track = null
+        selectRoute()
     }
 
-    private fun rebuild() {
-        val bitmap = track ?: return
+    private fun selectRoute() {
+        if (width <= 0 || height <= 0) return
+        val key = (if (reverse) 4 else 0) or (if (top) 2 else 0) or (if (bottom) 1 else 0)
+        if (track?.key == key) return
+        val next = previous ?: Route(dashboardBitmap(resources, width, height))
+        previous = track
+        track = next
+        if (next.key == key) return
+        next.key = key
+        drawRoute(next)
+    }
+
+    private fun drawRoute(route: Route) {
+        val bitmap = route.bitmap
+        val main = route.main
+        val branch = route.branch
+        val inlet = route.inlet
         bitmap.eraseColor(Palette.NIGHT)
         val canvas = Canvas(bitmap)
         val w = bitmap.width.toFloat()
@@ -114,7 +150,7 @@ internal class FlowWire(context: Context) : View(context), Runnable {
             canvas.drawLine(tip, cy, tail, cy-head, pen)
             canvas.drawLine(tip, cy, tail, cy+head, pen)
         }
-        fun route(lower: Boolean, enabled: Boolean, measure: PathMeasure) {
+        fun route(lower: Boolean, enabled: Boolean, measure: Track) {
             val y = if (lower) h * .75f else h * .25f
             val r = if (lower) radius else -radius
             val path = Path().apply {
@@ -129,7 +165,7 @@ internal class FlowWire(context: Context) : View(context), Runnable {
                 quadTo(elbow, y, elbow+radius, y)
                 lineTo(end, y)
             }
-            measure.setPath(path, false)
+            measure.setPath(path)
             val left = reverse && !lower
             pen.style = Paint.Style.STROKE
             pen.color = when {
@@ -153,7 +189,7 @@ internal class FlowWire(context: Context) : View(context), Runnable {
             route(false, true, inlet)
             route(true, true, branch)
             val pack = Path().apply { moveTo(0f, mid); lineTo(elbow, mid) }
-            main.setPath(pack, false)
+            main.setPath(pack)
             pen.color = 0xff216a5d.toInt()
             pen.strokeWidth = dp * 5f
             canvas.drawPath(pack, pen)
@@ -169,8 +205,11 @@ internal class FlowWire(context: Context) : View(context), Runnable {
     }
 
     override fun onDraw(canvas: Canvas) {
-        track?.let { canvas.drawBitmap(it, 0f, 0f, null) }
+        val route = track ?: return
+        canvas.drawBitmap(route.bitmap, 0f, 0f, null)
         if (!moving) return
+        val main = route.main
+        val branch = route.branch
         val time = SystemClock.uptimeMillis() - started
         if (top) {
             val phase = ((time % period).toFloat()/period + .18f) % 1f
@@ -178,7 +217,7 @@ internal class FlowWire(context: Context) : View(context), Runnable {
             dot.draw(canvas, main, phase)
             if (split) {
                 // One pulse reaches the junction as the next pair leaves it.
-                incomingDot.draw(canvas, inlet, phase)
+                incomingDot.draw(canvas, route.inlet, phase)
                 auxDot.draw(canvas, branch, phase)
                 return
             }
@@ -206,9 +245,9 @@ internal class FlowWire(context: Context) : View(context), Runnable {
             c.drawCircle(x, y, radius*.53f, pen)
         }
 
-        fun draw(canvas: Canvas, path: PathMeasure, phase: Float) {
+        fun draw(canvas: Canvas, path: Track, phase: Float) {
             val distance = path.length * (if (backwards) 1f-phase else phase)
-            if (!path.getMatrix(distance, transform, PathMeasure.POSITION_MATRIX_FLAG or PathMeasure.TANGENT_MATRIX_FLAG)) return
+            if (!path.measure.getMatrix(distance, transform, PathMeasure.POSITION_MATRIX_FLAG or PathMeasure.TANGENT_MATRIX_FLAG)) return
             transform.preTranslate(-x, -y)
             canvas.drawBitmap(image, transform, filter)
         }

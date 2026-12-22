@@ -27,7 +27,7 @@ internal class MotorDial(context: Context, private val motor: Drawable, private 
     fun show(rpm: Double?) {
         if (last == rpm) return
         last = rpm
-        text = rpm?.let { formatter.format(it) } ?: none
+        text = rpm?.let { formatter.format(it).replace('-', '−') } ?: none
         fraction = (abs(rpm ?: 0.0) / 10_000).coerceAtMost(1.0).toFloat()
         contentDescription = "Motor $text rpm"
         invalidate()

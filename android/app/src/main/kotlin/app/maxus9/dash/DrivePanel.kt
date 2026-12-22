@@ -21,14 +21,10 @@ import kotlin.math.abs
 
 /** Drive only. Every value comes from the same live snapshot as the trip. */
 internal class DrivePanel(context: Context, car: CarProfile, star: String, icons: DashIcons) : LinearLayout(context) {
-    private val hasAux = car.has(Pid.DCDC_W)
     private val hasPower = car.has(Pid.CURRENT, Pid.PACK_V)
     private val power = PackPower(context, hasPower, car.has(Pid.CURRENT))
     private val gauge = Gauge(context, listOf(-60, 0, 60, 120, 180), Palette.BLUE, Palette.GREEN)
-    private val pack = PackCharge(context, car.has(Pid.SOC), car.dashFit != null)
-    private val wire = FlowWire(context)
-    private val loads = PowerLoads(context, hasPower, hasAux, star, icons)
-    private var lastSoc: Double? = null
+    private val row = DriveFlowRow(context, car, star, icons)
 
     init {
         orientation = VERTICAL
@@ -38,33 +34,71 @@ internal class DrivePanel(context: Context, car: CarProfile, star: String, icons
         setPadding(inset, 0, inset, 0)
         addView(power, LayoutParams(-1, 0, if (narrow) .92f else 1.12f))
         addView(gauge, LayoutParams(-1, -2))
-        val row = LinearLayout(context)
-        row.addView(pack, LayoutParams(0, -1, if (narrow) .32f else .25f))
-        row.addView(wire, LayoutParams(0, -1, if (narrow) .21f else .35f))
-        row.addView(loads, LayoutParams(0, -1, if (narrow) .47f else .4f))
         addView(row, LayoutParams(-1, 0, 1f))
     }
 
     fun show(s: Snapshot?) {
         val f = Flow.of(s)
-        val incoming = f.kind == Kind.REGEN || f.kind == Kind.CHARGING || f.kind == Kind.INCOMING
-        val kw = if (incoming) f.battery?.let { -it } else f.battery
+        val kw = f.signedKw
         power.show(f.kind, kw, s?.get(Pid.CURRENT))
         gauge.value = kw
+        row.show(s, f)
+    }
+}
+
+private val Flow.incoming get() = kind == Kind.REGEN || kind == Kind.CHARGING || kind == Kind.INCOMING
+internal val Flow.signedKw get() = if (incoming) battery?.let { -it } else battery
+
+/** The two layouts share SOC, DC/DC, direction, freshness and one motion strip. */
+internal class DriveFlowRow(context: Context, car: CarProfile, star: String, icons: DashIcons,
+                            compact: Boolean = false, motion: DriveMotion? = null) : LinearLayout(context) {
+    private val hasAux = car.has(Pid.DCDC_W)
+    private val pack = PackCharge(context, car.has(Pid.SOC), car.dashFit != null)
+    private val wire = FlowWire(context, motion)
+    private val loads = PowerLoads(context, car.has(Pid.CURRENT, Pid.PACK_V), hasAux, star, icons)
+    private var lastSoc: Double? = null
+
+    init {
+        val narrow = resources.configuration.screenWidthDp < 1000
+        val packWeight = if (compact) .28f else if (narrow) .32f else .25f
+        val loadWeight = if (compact || narrow) .47f else .4f
+        addView(pack, LayoutParams(0, -1, packWeight))
+        addView(wire, LayoutParams(0, -1, 1f - packWeight - loadWeight))
+        addView(loads, LayoutParams(0, -1, loadWeight))
+    }
+
+    fun show(s: Snapshot?, f: Flow) {
         val raw = s?.get(Pid.SOC)
         if (raw != lastSoc) {
             lastSoc = raw
             pack.show(s?.dashSoc)
         }
-        loads.show(f, incoming)
+        loads.show(f, f.incoming)
         wire.show(f, hasAux)
     }
 }
 
-private fun absent(supported: Boolean) = if (supported) "--" else NO_DATA
+internal fun absent(supported: Boolean) = if (supported) "--" else NO_DATA
+
+// Hot path for non-negative magnitudes. Keep Formatter for decimal ties (where
+// binary rounding may cross a boundary), negative zero and exceptional inputs.
+private fun tenths(v: Double): String {
+    val scaled = v * 10
+    val whole = scaled.toInt()
+    if (v.toRawBits() < 0 || !v.isFinite() || scaled >= 1e8 ||
+        abs(scaled - whole - .5) < 1e-7) return String.format(Locale.US, "%.1f", v)
+    val n = (scaled + .5).toInt()
+    return "${n / 10}.${n % 10}"
+}
+
+internal fun signedDriveValue(v: Double) = when {
+    abs(v) < Flow.NOTHING -> "0.0"
+    v < 0 -> "−" + tenths(-v)
+    else -> tenths(v)
+}
 
 /** Keep labels and numbers in fixed slots even when the sign or the digit count changes. */
-private abstract class DriveBlock(context: Context) : View(context) {
+internal abstract class DriveBlock(context: Context) : View(context) {
     protected val dp = resources.displayMetrics.density
     // Measure each text slot only on a change of value or layout, never for a moving dot.
     private class Slot {
@@ -122,9 +156,6 @@ private class PackPower(context: Context, hasPower: Boolean, hasCurrent: Boolean
     private var lastA: Double? = null
     private var tint = Palette.BLUE
 
-    private fun signed(v: Double) = if (abs(v) < Flow.NOTHING) "0.0"
-        else String.format(Locale.US, "%.1f", v).replace('-', '−')
-
     fun show(kind: Kind, kw: Double?, amps: Double?) {
         val title = when (kind) {
             Kind.DRIVING, Kind.STANDING -> "↗  Power out"
@@ -137,8 +168,8 @@ private class PackPower(context: Context, hasPower: Boolean, hasCurrent: Boolean
         if (title == caption && lastKw == kw && lastA == amps) return
         caption = title
         tint = if (kw != null && kw <= -Flow.NOTHING) Palette.GREEN else Palette.BLUE
-        if (kw != lastKw) kwText = kw?.let { signed(it) } ?: noPower
-        if (amps != lastA) ampsText = amps?.let { signed(it) } ?: noCurrent
+        if (kw != lastKw) kwText = kw?.let(::signedDriveValue) ?: noPower
+        if (amps != lastA) ampsText = amps?.let(::signedDriveValue) ?: noCurrent
         lastKw = kw
         lastA = amps
         contentDescription = "$title $kwText kW, Pack current $ampsText A"
@@ -236,7 +267,7 @@ private class PowerLoads(context: Context, private val hasPower: Boolean, privat
     private var lastAux: Double? = null
     private var lastValue: Double? = null
 
-    private fun kw(v: Double?, supported: Boolean) = v?.let { String.format(Locale.US, "%.1f kW", it) } ?: absent(supported)
+    private fun kw(v: Double?, supported: Boolean) = v?.let { tenths(it) + " kW" } ?: absent(supported)
 
     fun show(f: Flow, incoming: Boolean) {
         val value = when {

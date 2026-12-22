@@ -26,6 +26,7 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | – | Standard OBD: field kit run D, Keep reading (0.14.0) | desk: pretend cars only (H19) |
 | – | BLE comes back by itself, Settings, Developer mode, same pages for every car, energy flow, bars of 1, 5 or 10 minutes (0.15.0) | desk: pretend cars only. Coming back over BLE: car pending (H20) |
 | – | New Drive page: moving energy flow, pack current, the same four readings for every car (0.16.0) | desk: pretend cars only. How smooth it is on the box: not seen yet |
+| – | Drive in two looks: Energy Flow or Gauges, switch in the header in landscape (0.17.0) | desk: pretend cars only. On the box: not seen yet |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
 
 Versions 0.1.0 and 0.2.0 send **read requests only**. From 0.3.0 the app can also
@@ -133,13 +134,24 @@ missing or near zero. Motion never triggers a diagnostic request.
   and keeps the 12 V slot visible with "No data". Overview labels the total
   "Drive + HVAC + 12 V". Amber notes identify unverified readings.
 
-**Drive (from 0.16.0)** keeps all four lower readings in place across car profiles. Box shows Speed,
-Batt. temp, Motor temp and Regen in one row. Phone shows Speed and Regen above
-the two temperatures. "No data" means the profile lacks the channel. "--" means
-a supported channel is waiting for a fresh reading. Zero is a valid reading.
-These displays reuse the existing snapshot and do not change the polling schedule.
+**Drive** opens in Energy Flow by default. In landscape, use the header to switch
+between Energy Flow and Gauges. Portrait always shows Energy Flow and hides the
+switch. Returning to landscape restores the last landscape choice.
 
-On Drive the power bar goes right for power out and left, in green, for regen or
+- **Energy Flow** keeps Speed, Batt. temp, Motor temp and Regen in one row
+  in landscape. In portrait on a phone, Speed and Regen sit above the temperatures.
+- **Gauges** (from 0.17.0) shows motor rpm on the right. A profile with road speed uses the
+  left dial for speed (0–240 km/h) and shows net pack power in the center.
+  A profile without speed uses the left dial for pack power (−60 to 180 kW)
+  and keeps the Speed field in the center. The scale is a display range.
+  Values outside it retain their full signed numbers. The same flow diagram,
+  current, temperatures and regen setting remain visible.
+
+"No data" means the profile lacks the channel. "--" means a supported channel
+is waiting for a fresh reading. Missing readings hide the corresponding needle.
+Zero is a valid reading. Both layouts use the same snapshot and polling schedule.
+
+In Energy Flow the power bar goes right for power out and left, in green, for regen or
 charging (from 0.6.2). Its scale is fixed at −60 to 180 kW. Beyond that the bar is
 full, but the number stays right.
 

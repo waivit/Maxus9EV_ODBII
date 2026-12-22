@@ -78,6 +78,8 @@ internal class DashIcons(private val context: Context) {
         /** The gear with a dot: there is an update. */
         const val GEAR_NEWS = 21
         const val DC = 22
+        const val FLOW = 23
+        const val CURRENT = 24
 
         /** On a field of 24 x 24 around 0, to be drawn as a line. */
         fun icon(index: Int) = Path().apply {
@@ -86,6 +88,15 @@ internal class DashIcons(private val context: Context) {
                 for (i in 2 until xy.size step 2) lineTo(xy[i].toFloat(), xy[i+1].toFloat())
             }
             when (index) {
+                FLOW -> {
+                    stroke(-10,-6,0,-6,-3,-9)
+                    stroke(0,-6,-3,-3)
+                    stroke(10,6,0,6,3,9)
+                    stroke(0,6,3,3)
+                    addRect(5f,-9f,10f,-4f, Path.Direction.CW)
+                    addRect(-10f,4f,-5f,9f, Path.Direction.CW)
+                }
+                CURRENT -> stroke(-11,0,-6,0,-3,-8,2,8,5,0,11,0)
                 0 -> { addArc(-10f, -10f, 10f, 10f, 145f, 250f); stroke(0, 2, 5, -4) }
                 1 -> { addRect(-10f, -6f, 7f, 6f, Path.Direction.CW); stroke(10,-2,10,2); stroke(-6,0,3,0) }
                 2 -> { addCircle(0f,0f,10f,Path.Direction.CW); stroke(-9,-2,0,2,9,-2); stroke(0,2,0,9) }
@@ -175,7 +186,7 @@ internal fun dashboardBitmap(resources: android.content.res.Resources, w: Int, h
 
 /** Rasterize a fixed caption once at its measured size, keeping the full accessible label. */
 internal class MetricCaption(context: Context, private val label: String, private val symbol: Drawable,
-                            limit: Int) : View(context) {
+                            limit: Int, private val centered: Boolean = false) : View(context) {
     private val maxPx = android.util.TypedValue.applyDimension(
         android.util.TypedValue.COMPLEX_UNIT_SP, limit.toFloat(), resources.displayMetrics)
     private var caption: Bitmap? = null
@@ -188,7 +199,7 @@ internal class MetricCaption(context: Context, private val label: String, privat
             color = Palette.MUTED
             textSize = maxPx
         }
-        val side = minOf(symbol.intrinsicWidth, h, w/3)
+        val side = minOf(symbol.intrinsicWidth, h, if (centered) w/5 else w/3)
         val left = side * 1.28f
         paint.textSize *= minOf(1f, (w-left)/paint.measureText(label), h/(paint.descent()-paint.ascent()))
         val width = minOf(w, (left + paint.measureText(label)).toInt()+2)
@@ -201,7 +212,7 @@ internal class MetricCaption(context: Context, private val label: String, privat
     }
 
     override fun onDraw(canvas: Canvas) {
-        caption?.let { canvas.drawBitmap(it, 0f, 0f, null) }
+        caption?.let { canvas.drawBitmap(it, if (centered) ((width - it.width)/2).toFloat() else 0f, 0f, null) }
     }
 }
 
@@ -249,14 +260,15 @@ internal class Readout(
     private var numberX = 0f
     private var baseline = 0f
 
-    fun show(text: String, tint: Int, units: String) {
-        if (number == text && unit == units && digits.color == tint) return
+    fun show(text: String, tint: Int, units: String): Boolean {
+        if (number == text && unit == units && digits.color == tint) return false
         number = text
         unit = units
         digits.color = tint
         contentDescription = text + units
         fit()
         invalidate()
+        return true
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = fit()

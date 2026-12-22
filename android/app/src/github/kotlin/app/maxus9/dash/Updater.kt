@@ -16,10 +16,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.URL
 import kotlin.concurrent.thread
-
-enum class Update { IDLE, CHECKING, CURRENT, AVAILABLE, DOWNLOADING, INSTALLING }
 
 /**
  * Finds, downloads and installs new versions from this project's GitHub
@@ -28,6 +25,8 @@ enum class Update { IDLE, CHECKING, CURRENT, AVAILABLE, DOWNLOADING, INSTALLING 
  * All state lives on the main thread.
  */
 class Updater(private val app: Context, private val log: (String) -> Unit, private val onChange: () -> Unit) {
+    /** This build installs its own updates from GitHub. */
+    val selfUpdate = true
     private val main = Handler(Looper.getMainLooper())
     private var checkedAt = 0L
     private var closed = false
@@ -51,7 +50,7 @@ class Updater(private val app: Context, private val log: (String) -> Unit, priva
         set(Update.CHECKING)
         val current = installed.versionName ?: return
         work({
-            val c = open(Releases.LIST_URL)
+            val c = Net.open(Releases.LIST_URL)
             try {
                 if (c.responseCode == 403 || c.responseCode == 429) throw IOException(LIMITED)
                 if (c.responseCode != 200) throw IOException("HTTP ${c.responseCode}")
@@ -114,7 +113,7 @@ class Updater(private val app: Context, private val log: (String) -> Unit, priva
 
     private fun download(r: Release): File {
         val file = File(app.cacheDir, "update.apk")
-        val c = open(r.url)
+        val c = Net.open(r.url)
         try {
             if (c.responseCode != 200) throw IOException("HTTP ${c.responseCode}")
             var shown = -1
@@ -179,13 +178,6 @@ class Updater(private val app: Context, private val log: (String) -> Unit, priva
 
     companion object {
         private const val LIMITED = "rate limited"
-
-        internal fun open(url: String) = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 20_000
-            // The default value would name the device model.
-            setRequestProperty("User-Agent", "android-app")
-        }
 
         /** Called by [InstallReceiver] on the main thread. */
         @Volatile internal var listener: ((Int, String?) -> Unit)? = null

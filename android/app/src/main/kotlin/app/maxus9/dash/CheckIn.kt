@@ -25,7 +25,7 @@ class CheckIn(private val prefs: SharedPreferences, private val log: (String) ->
         running = true
         thread(name = "check-in") {
             try {
-                val c = Updater.open(URL)
+                val c = Net.open(URL)
                 try {
                     if (c.responseCode != 200) throw IOException("HTTP ${c.responseCode}")
                     c.inputStream.use { it.read() }

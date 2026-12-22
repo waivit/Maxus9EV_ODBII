@@ -13,14 +13,22 @@ val signing = Properties().apply {
 
 android {
     namespace = "app.maxus9.dash"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "app.maxus9.dash"
         minSdk = 26
-        targetSdk = 34
-        versionCode = 24
-        versionName = "0.17.0"
+        targetSdk = 36
+        versionCode = 25
+        versionName = "0.18.0"
+    }
+    // github: APK on GitHub releases, installs its own updates (src/github).
+    // play: AAB for Google Play, no updater and no install permissions (src/play).
+    // Same applicationId and key, so either one updates the other.
+    flavorDimensions += "store"
+    productFlavors {
+        create("github") { dimension = "store" }
+        create("play") { dimension = "store" }
     }
     signingConfigs {
         if (signing.containsKey("storeFile")) create("release") {

@@ -356,14 +356,46 @@ class MainActivity : Activity() {
         build()
     }
 
+    /** One step back inside the app. False on Live: then Back leaves the app. */
+    private fun goBack(): Boolean {
+        when {
+            target != null -> target = null
+            page == Page.KIT -> page = Page.INFO
+            page == Page.FOUND -> page = Page.KIT
+            page == Page.WATCH -> page = Page.FOUND
+            page == Page.OBD -> page = Page.KIT
+            page != Page.LIVE -> page = Page.LIVE
+            else -> return false
+        }
+        build()
+        return true
+    }
+
+    // Android 13+ (and always from target 36) reports Back through this callback.
+    // It is registered only while goBack has somewhere to go, so on Live the
+    // system closes the app as before.
+    private val backStep: Any? = if (Build.VERSION.SDK_INT >= 33)
+        android.window.OnBackInvokedCallback { goBack() } else null
+    private var backRegistered = false
+
+    private fun updateBack() {
+        if (Build.VERSION.SDK_INT < 33) return
+        val wanted = target != null || page != Page.LIVE
+        if (wanted == backRegistered) return
+        val callback = backStep as android.window.OnBackInvokedCallback
+        if (wanted) onBackInvokedDispatcher.registerOnBackInvokedCallback(
+            android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
+        else onBackInvokedDispatcher.unregisterOnBackInvokedCallback(callback)
+        backRegistered = wanted
+    }
+
+    // Fallback only: Android 12 and older, and 13-15 when the system does not use
+    // the callback above. Both paths end in goBack(), so Back is never handled twice.
+    @SuppressLint("GestureBackNavigation")
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (target != null) { target = null; build() }
-        else if (page == Page.KIT) { page = Page.INFO; build() }
-        else if (page == Page.FOUND) { page = Page.KIT; build() }
-        else if (page == Page.WATCH) { page = Page.FOUND; build() }
-        else if (page == Page.OBD) { page = Page.KIT; build() }
-        else if (page != Page.LIVE) { page = Page.LIVE; build() } else @Suppress("DEPRECATION") super.onBackPressed()
+        @Suppress("DEPRECATION")
+        if (!goBack()) super.onBackPressed()
     }
 
     private fun hasPermission() = Build.VERSION.SDK_INT < 31 ||
@@ -1198,6 +1230,7 @@ class MainActivity : Activity() {
         root.addView(navigation())
         setContentView(root)
         setStatus(statusText, statusColor)
+        updateBack()
         showValues()
     }
 
@@ -2168,7 +2201,7 @@ class MainActivity : Activity() {
         fun update(to: LinearLayout) {
             val found = updater.state == Update.AVAILABLE
             updateLine = to.line(updateText(), if (news) AMBER else MUTED)
-            to.addView(button(if (found) "Update to ${updater.release?.version}" else "Check for updates") {
+            if (updater.selfUpdate) to.addView(button(if (found) "Update to ${updater.release?.version}" else "Check for updates") {
                 if (found) startUpdate() else updater.check()
             }.apply { isEnabled = !updater.busy && updater.state != Update.CHECKING && !busy }, LinearLayout.LayoutParams(-2, -2))
         }

@@ -117,8 +117,8 @@ full record is in [note 01](docs/findings/01-confirmed-pids.md).
 | [`docs/`](docs/) | Findings, safety policy, roadmaps |
 
 ```bash
-# Android app: JDK 17 and Android SDK platform 34
-cd android && ./gradlew testDebugUnitTest assembleDebug
+# Android app: JDK 17 and Android SDK platform 36 (flavors github and play)
+cd android && ./gradlew testGithubDebugUnitTest assembleGithubDebug
 
 # Python tools
 pip install -r requirements.txt

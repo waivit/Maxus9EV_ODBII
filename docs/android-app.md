@@ -27,6 +27,7 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | – | BLE comes back by itself, Settings, Developer mode, same pages for every car, energy flow, bars of 1, 5 or 10 minutes (0.15.0) | desk: pretend cars only. Coming back over BLE: car pending (H20) |
 | – | New Drive page: moving energy flow, pack current, the same four readings for every car (0.16.0) | desk: pretend cars only. How smooth it is on the box: not seen yet |
 | – | Drive in two looks: Energy Flow or Gauges, switch in the header in landscape (0.17.0) | desk: pretend cars only. On the box: not seen yet |
+| – | New name EVLiveCheck and icon; Android 16 (API 36); separate GitHub and Play builds (0.18.0) | desk: pretend cars only. Back button and screen edges on Android 15/16: phone pending |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
 
 Versions 0.1.0 and 0.2.0 send **read requests only**. From 0.3.0 the app can also
@@ -336,7 +337,7 @@ Gear P, READY, ESP32 off. Stop at the first step that fails.
 5. Only then consider clearing all.
 
 ## Updates inside the app
-From 0.4.0 the app checks this repo's GitHub releases when it opens, at most once
+Only the **GitHub build** does this (see Two builds). From 0.4.0 the app checks this repo's GitHub releases when it opens, at most once
 every 6 hours, or with **Settings → Check for updates**. Nothing is downloaded or
 installed until **Update to …** is pressed. Scanning and clearing are locked
 while an update runs, and an update cannot start during a scan or a clear.
@@ -363,17 +364,37 @@ while an update runs, and an update cannot start during a scan or a clear.
 To publish: raise `versionCode` **and** `versionName`, then create the release
 with exactly that tag and file name. Otherwise the app does not see it.
 
+## Two builds (from 0.18.0)
+The app is built in two flavors from the same code:
+
+| | `github` | `play` |
+|---|---|---|
+| Where | APK on GitHub releases | AAB for Google Play (not published yet) |
+| Updates | Checks GitHub and installs, see above | Google Play updates it. Settings says so, and has no update button |
+| Install permissions | `REQUEST_INSTALL_PACKAGES`, `UPDATE_PACKAGES_WITHOUT_USER_ACTION` | none |
+| Daily count (`checkin.txt`) | yes | yes |
+
+Both have the same package name and are signed with the same key, so either one
+installs over the other. Everything else, including what is read from the car, is
+the same. The flavor-only files are in `app/src/github/` and `app/src/play/`.
+
+From 0.18.0 the app targets Android 16 (API 36). On Android 13 and later, Back
+inside the app goes to the previous page; on Live it leaves the app.
+
 ## Build
-JDK 17, Android command-line tools, platform 34, build-tools 34.0.0.
+JDK 17, Android command-line tools, platform 36, build-tools 36.0.0.
 ```
 cd android
-./gradlew testDebugUnitTest assembleRelease
+./gradlew testGithubDebugUnitTest lintGithubDebug lintPlayDebug
+./gradlew assembleGithubRelease      # APK for GitHub releases
+./gradlew bundlePlayRelease          # AAB for Google Play
 ```
 - `local.properties` holds `sdk.dir`. `keystore.properties` holds `storeFile`,
   `keyAlias` and `storePassword`. Neither is in git.
 - **Back up the keystore and its password.** Without them a new version cannot
   be installed over the old one.
-- The APK is `app/build/outputs/apk/release/app-release.apk`.
+- The APK is `app/build/outputs/apk/github/release/app-github-release.apk`, the AAB
+  `app/build/outputs/bundle/playRelease/app-play-release.aab`.
 
 The unit tests are a **regression guard** on captured and synthetic bytes. They
 do not verify anything about the car or the box.

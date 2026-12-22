@@ -26,10 +26,10 @@ The repo also holds ESP32 firmware and Python tools. It is **public**.
 ## Work on the app
 - Car data belongs in `android/app/src/main/assets/cars/<id>.json`, not in Kotlin.
   MAXUS 9 must keep working exactly as before.
-- Build and test with JDK 17 and Android SDK 34:
-  `cd android && ./gradlew testDebugUnitTest lintDebug assembleDebug`
+- Build and test with JDK 17 and Android SDK 36. There are two flavors, `github` and `play`:
+  `cd android && ./gradlew testGithubDebugUnitTest lintGithubDebug lintPlayDebug assembleGithubDebug assemblePlayDebug`
 - Screens as pictures, without a phone (never sends anything to a car):
-  `./gradlew testDebugUnitTest -PdashReview=out -Pandroid.useAndroidX=true`,
+  `./gradlew testGithubDebugUnitTest -PdashReview=out -Pandroid.useAndroidX=true`,
   then look in `app/build/review/out`.
 - Release builds need the owner's key. A debug build cannot replace the released app on a
   phone: uninstall first.

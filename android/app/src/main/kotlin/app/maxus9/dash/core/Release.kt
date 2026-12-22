@@ -12,8 +12,13 @@ class Release(val version: String, val url: String, val size: Long, val sha256: 
 
 /** Picks and checks updates. No Android classes, so the rules can be unit tested. */
 object Releases {
-    private const val REPO = "waivit/Maxus9EV_ODBII"
-    const val LIST_URL = "https://api.github.com/repos/$REPO/releases?per_page=100"
+    /**
+     * Where releases may come from. The project is moving to meritrise/EVLiveCheck
+     * (from 0.20.2). The list is still asked for under the old name: GitHub
+     * redirects it after the move, but then reports downloads under the new one.
+     */
+    private val REPOS = listOf("waivit/Maxus9EV_ODBII", "meritrise/EVLiveCheck")
+    const val LIST_URL = "https://api.github.com/repos/waivit/Maxus9EV_ODBII/releases?per_page=100"
     private const val MAX_SIZE = 50_000_000L
     private val TAG = Regex("app-v(\\d{1,4}\\.\\d{1,4}\\.\\d{1,4})")
     private val DIGEST = Regex("sha256:([0-9a-f]{64})")
@@ -34,13 +39,14 @@ object Releases {
 
     private fun apk(assets: JSONArray, version: String): Release? {
         val name = "maxus9-dash-$version.apk"
-        val url = "https://github.com/$REPO/releases/download/app-v$version/$name"
+        val urls = REPOS.map { "https://github.com/$it/releases/download/app-v$version/$name" }
         for (i in 0 until assets.length()) {
             val a = assets.optJSONObject(i) ?: continue
             val sha = DIGEST.matchEntire(a.optString("digest"))?.groupValues?.get(1) ?: continue
             val size = a.optLong("size")
+            val url = a.optString("browser_download_url")
             if (a.optString("name") == name && a.optString("state") == "uploaded" &&
-                a.optString("browser_download_url") == url && size in 1..MAX_SIZE) return Release(version, url, size, sha)
+                url in urls && size in 1..MAX_SIZE) return Release(version, url, size, sha)
         }
         return null
     }

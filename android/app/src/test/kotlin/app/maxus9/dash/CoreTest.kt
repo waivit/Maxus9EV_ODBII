@@ -430,6 +430,17 @@ class CoreTest {
         assertThrows(IOException::class.java) { Releases.newest("<html>", "0.4.0") }
     }
 
+    @Test fun updateFollowsTheRepositoryMove() {
+        // Before and after the move to meritrise/EVLiveCheck (from 0.20.2).
+        val moved = "https://github.com/meritrise/EVLiveCheck"
+        assertEquals("$moved/releases/download/app-v0.21.0/maxus9-dash-0.21.0.apk",
+            newest("0.20.2", rel("0.21.0", host = moved))?.url)
+        assertEquals("0.21.0", newest("0.20.2", rel("0.21.0"))?.version)
+        for (host in listOf("https://github.com/meritrise/Other", "https://github.com/someone/EVLiveCheck",
+            "https://github.com/meritrise/EVLiveCheck.evil", "http://github.com/meritrise/EVLiveCheck"))
+            assertNull(host, newest("0.20.2", rel("0.21.0", host = host)))
+    }
+
     @Test fun downloadMustMatchExactly() {
         val data = ByteArray(40_000) { it.toByte() }
         val good = java.security.MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }

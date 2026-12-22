@@ -30,6 +30,7 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | – | New name EVLiveCheck and icon; Android 16 (API 36); separate GitHub and Play builds (0.18.0) | desk: pretend cars only. Back button and screen edges on Android 15/16: phone pending |
 | – | Banner ads: large when parked, small while driving, none on Drive while driving (0.19.0) | desk: rule unit-tested, Google test ads only. Phone and car pending |
 | – | Paid "Remove ads" in Settings, Google Play Billing (0.20.0) | desk: decision unit-tested. A purchase needs a Play test track: pending |
+| – | Updates also from meritrise/EVLiveCheck, the repository's next home (0.20.2) | desk: unit tests only. The move itself has not happened yet |
 | – | Ad fixes found on a phone (0.20.1): large banner at most 120 dp and only on screens 600 dp high or more, no ads under 400 dp, "not offered yet" text | 0.20.0 tried on a Galaxy A37, Android 17, test ads: Back, screen edges and the ad rule worked |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
 
@@ -366,6 +367,17 @@ while an update runs, and an update cannot start during a scan or a clear.
 
 To publish: raise `versionCode` **and** `versionName`, then create the release
 with exactly that tag and file name. Otherwise the app does not see it.
+
+**Moving the repository (from 0.20.2).** The repository will move from
+`waivit/Maxus9EV_ODBII` to `meritrise/EVLiveCheck`. Versions up to 0.20.1 accept a
+download only under the old path, which GitHub stops reporting after a move, so
+they would never find an update again. 0.20.2 accepts both paths and still asks for
+the list under the old name, which GitHub redirects.
+1. Release 0.20.2 and wait until most devices run it (release download counts).
+2. Move and rename the repository on GitHub.
+3. In the next version, switch to the new name: `CheckIn.kt`, `LIST_URL` in
+   `core/Release.kt`, `tools/app_stats.py`, the README badges, `docs/privacy.md`
+   and the website links. Devices older than 0.20.2 need the APK installed by hand.
 
 ## Two builds (from 0.18.0)
 The app is built in two flavors from the same code:

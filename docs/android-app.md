@@ -30,6 +30,7 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | – | New name EVLiveCheck and icon; Android 16 (API 36); separate GitHub and Play builds (0.18.0) | desk: pretend cars only. Back button and screen edges on Android 15/16: phone pending |
 | – | Banner ads: large when parked, small while driving, none on Drive while driving (0.19.0) | desk: rule unit-tested, Google test ads only. Phone and car pending |
 | – | Paid "Remove ads" in Settings, Google Play Billing (0.20.0) | desk: decision unit-tested. A purchase needs a Play test track: pending |
+| – | Landscape: the banner moves into the top bar, pages keep their full height (0.21.0) | Galaxy A37 (Android 17), test ads: top bar banner on Overview and Drive, mode switch and Stop work. Not seen on the box yet |
 | – | Updates also from meritrise/EVLiveCheck, the repository's next home (0.20.2) | desk: unit tests only. The move itself has not happened yet |
 | – | Ad fixes found on a phone (0.20.1): large banner at most 120 dp and only on screens 600 dp high or more, no ads under 400 dp, "not offered yet" text | 0.20.0 tried on a Galaxy A37, Android 17, test ads: Back, screen edges and the ad rule worked |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
@@ -408,6 +409,21 @@ follows what the app knows about the car (`core/AdRule.kt`):
 | A clear confirmation or a field kit run is on screen | none |
 | The screen is less than 400 dp high, for example a phone in landscape (from 0.20.1) | none |
 | The screen is less than 600 dp high, for example the car box or a split screen (from 0.20.1) | small instead of large |
+
+**Landscape (from 0.21.0).** The banner moves into the top bar, between the title
+(and on Drive the Energy Flow / Gauges switch) and the status with Read/Stop. The top
+bar grows and the tabs shrink to 48 dp, so the page keeps the height it has without
+an ad. Rules there:
+- Always the small 320×50 banner, and only when the bar is wide enough after the
+  system bars (a phone in landscape and the full car box are). Narrower windows,
+  such as split screens on the box, show **no** banner.
+- On Drive it also shows when the adapter link is down (no live reading), not only
+  after Stop. While reading and moving, or when motion is not known on a live link,
+  Drive shows none.
+- It refreshes like any banner, also while the car moves (the user's choice).
+- The status in the top bar is shortened ("Stopped", "No ELM327"); the full text is
+  in the long-press tooltip.
+- Portrait keeps the banner row above the tabs as in 0.20.1.
 
 - The large banner is an inline adaptive banner, at most 120 dp and a quarter of
   the screen high (250 dp in 0.20.0 squeezed the pages on a phone). The small

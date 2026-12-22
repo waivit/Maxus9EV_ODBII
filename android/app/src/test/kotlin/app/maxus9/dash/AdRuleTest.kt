@@ -28,10 +28,22 @@ class AdRuleTest {
         assertEquals(AdMode.LARGE, mode(moving = false, still = 60_000, onDrive = true))
     }
 
-    @Test fun unknownCountsAsMoving() {
-        // No link, stale or missing motor speed: the car may be moving.
+    @Test fun unknownMotionWithoutAnOfflineHeaderStillCountsAsMoving() {
         assertEquals(AdMode.SMALL, mode(moving = null, still = 60_000))
         assertEquals(AdMode.NONE, mode(moving = null, onDrive = true))
+    }
+
+    @Test fun disconnectedDriveUsesOnlyAnAvailableLandscapeHeader() {
+        fun drive(header: Boolean? = true, offline: Boolean = true, moving: Boolean? = null,
+                  blocked: Boolean = false, removed: Boolean = false) =
+            AdRule.mode(true, true, moving, 0, blocked, removed, headerFits = header, disconnected = offline)
+        assertEquals(AdMode.SMALL, drive())
+        assertEquals(AdMode.NONE, drive(header = null))
+        assertEquals(AdMode.NONE, drive(header = false))
+        assertEquals(AdMode.NONE, drive(offline = false))
+        assertEquals(AdMode.NONE, drive(moving = true))
+        assertEquals(AdMode.NONE, drive(blocked = true))
+        assertEquals(AdMode.NONE, drive(removed = true))
     }
 
     @Test fun confirmationOrKitRunHidesAll() {
@@ -52,6 +64,23 @@ class AdRuleTest {
         assertEquals(AdMode.SMALL, mode(low = true, moving = true))
         assertEquals(AdMode.NONE, mode(low = true, moving = true, onDrive = true))
         assertEquals(AdMode.SMALL, mode(low = true, reading = false, onDrive = true))
+    }
+
+    @Test fun landscapeUsesOnlyAFittingHeaderRegardlessOfHeight() {
+        fun header(fits: Boolean = true, drive: Boolean = false, reading: Boolean = true,
+                   moving: Boolean? = null, still: Long = 0, short: Boolean = true,
+                   removed: Boolean = false, blocked: Boolean = false) =
+            AdRule.mode(reading, drive, moving, still, blocked, removed, short, headerFits = fits)
+        assertEquals(AdMode.SMALL, header())
+        assertEquals(AdMode.SMALL, header(moving = true))
+        assertEquals(AdMode.SMALL, header(drive = true, reading = false))
+        assertEquals(AdMode.SMALL, header(drive = true, moving = false, still = 10_000, short = false))
+        assertEquals(AdMode.NONE, header(drive = true, moving = true))
+        assertEquals(AdMode.NONE, header(drive = true))
+        assertEquals(AdMode.NONE, header(drive = true, moving = false, still = 9_999))
+        assertEquals(AdMode.NONE, header(fits = false, short = false, reading = false))
+        assertEquals(AdMode.NONE, header(removed = true))
+        assertEquals(AdMode.NONE, header(blocked = true, reading = false))
     }
 
     @Test fun removedHidesAllEverywhere() {

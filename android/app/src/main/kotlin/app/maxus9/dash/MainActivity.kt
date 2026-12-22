@@ -146,6 +146,8 @@ class MainActivity : Activity() {
     private var tripBars: Bars? = null
     private var drivePanel: DrivePanel? = null
     private val adSlot by lazy { AdSlot(this) }
+    // null = portrait footer. Landscape waits for a measured width after system insets.
+    private var headerFits: Boolean? = null
     /** When the car was first seen standing still without a break, 0 = not still. */
     private var stillSince = 0L
     private var privacyNeeded = false
@@ -153,6 +155,7 @@ class MainActivity : Activity() {
     private var driveGauges: DriveGauges? = null
     private var driveBody: SwipeFrame? = null
     private var driveHeader: DriveStrip? = null
+    private var driveActions: DriveStrip? = null
     private var driveMetrics: DriveStrip? = null
     private var driveValidity = 0
     private var socBar: Gauge? = null
@@ -310,16 +313,19 @@ class MainActivity : Activity() {
         if (info.canRequestAds()) adSlot.start()       // consent from an earlier start
     }
 
-    /** Banner size from motion; unknown counts as moving, see [AdRule]. */
+    /** Losing the adapter is distinct from missing speed on a live link. */
     private fun updateAds() {
         val moving = Flow.moving(snapshot)
         val now = SystemClock.elapsedRealtime()
         if (moving == false) { if (stillSince == 0L) stillSince = now } else stillSince = 0L
         val onDrive = page == Page.LIVE && session.board == Board.DRIVE
-        adSlot.show(AdRule.mode(reading, onDrive, moving, if (stillSince == 0L) 0L else now - stillSince,
-            target != null || kitRun != null, billing.removed,
+        val blocked = target != null || kitRun != null
+        val mode = AdRule.mode(reading, onDrive, moving, if (stillSince == 0L) 0L else now - stillSince,
+            blocked, billing.removed,
             resources.configuration.screenHeightDp < AdRule.SHORT_DP,
-            resources.configuration.screenHeightDp < AdRule.LOW_DP))
+            resources.configuration.screenHeightDp < AdRule.LOW_DP, headerFits,
+            disconnected = snapshot == null && !session.ready)
+        adSlot.show(mode, reserveHeader = onDrive && headerFits == true && !blocked && !billing.removed)
     }
 
     /** "Remove ads" changed: the banner goes at once, Settings shows the new line. */
@@ -535,15 +541,20 @@ class MainActivity : Activity() {
     private fun onPhase(p: Phase, seconds: Int) = when (p) {
         Phase.LIVE -> setStatus("Reading from the car", GREEN)
         Phase.CONNECTING -> setStatus("Connecting to the ELM327…", AMBER)
-        Phase.WAITING -> setStatus(if (session.elsewhere) "Adapter not found, but one with its name is near · choose it again in Settings"
-            else "Cannot connect · trying again in $seconds s", RED)
+        Phase.WAITING -> {
+            setStatus(if (session.elsewhere) "Adapter not found, but one with its name is near · choose it again in Settings"
+                else "Cannot connect · trying again in $seconds s", RED)
+            snapshot = null
+            showValues()
+            updateAds()
+        }
         Phase.CAR_SILENT -> setStatus("ELM327 connected, but the car is silent · switch the car to READY", AMBER)
         Phase.UNKNOWN_ADAPTER -> setStatus("The app does not know this BLE adapter · open Settings", RED)
         Phase.NOT_ELM -> setStatus("This BLE device does not answer like an ELM327 · open Settings", RED)
         Phase.OTHER_CAR -> setStatus("This is not a ${car.name} · choose the car in Settings", RED)
         Phase.UNSURE -> setStatus("Reading, but the car did not say its model · values may be wrong", AMBER)
         Phase.NO_PROFILE -> setStatus("ELM327 connected · no profile for this car yet", AMBER)
-    }.also { if (p == Phase.UNKNOWN_ADAPTER) fillBle() }.also { carLine?.update(carText()) }.also { if (p == Phase.WAITING) { snapshot = null; showValues() } }
+    }.also { if (p == Phase.UNKNOWN_ADAPTER) fillBle() }.also { carLine?.update(carText()) }
 
     private fun onSnapshot(s: Snapshot) { snapshot = s; trip.add(s); if (trip.fullMinutes != tripSaved) saveTrip(); record(s); showValues(); updateAds() }
 
@@ -1152,9 +1163,19 @@ class MainActivity : Activity() {
     private fun stamp(pattern: String, at: Date) = SimpleDateFormat(pattern, Locale.US).format(at)
 
     private fun setStatus(text: String, color: Int) {
-        if (text != statusText || color != statusColor) driveHeader?.discardImage()
+        if (text != statusText || color != statusColor) (driveActions ?: driveHeader)?.discardImage()
         statusText = text; statusColor = color
-        status.update(if (text == "Reading from the car") "●  LIVE" else "●  $text", color)
+        val label = when {
+            text == "Reading from the car" -> "LIVE"
+            headerFits != null && text.startsWith("Stopped ·") -> "Stopped"
+            headerFits != null && text.startsWith("No ELM327 chosen") -> "No ELM327"
+            else -> text
+        }
+        status.update("●  $label", color)
+        if (headerFits != null) {
+            status.contentDescription = text
+            status.tooltipText = text
+        }
     }
 
     private fun addLog(line: String) {
@@ -1199,6 +1220,7 @@ class MainActivity : Activity() {
         driveGauges = null
         driveBody = null
         driveHeader = null
+        driveActions = null
         driveMetrics = null
         socBar = null
         tiles.clear()
@@ -1215,7 +1237,14 @@ class MainActivity : Activity() {
             fitsSystemWindows = true
         }
         val inset = dp(if (phone()) 16 else if (roomy()) 36 else 20)
-        val bar = (if (session.board == Board.DRIVE) DriveStrip(this).also { driveHeader = it }
+        val horizontal = landscape()
+        val switchable = session.board == Board.DRIVE && horizontal
+        val config = resources.configuration
+        val header = horizontal && config.screenWidthDp >= 730 && !billing.removed &&
+            target == null && kitRun == null
+        // Keep the live AdView outside the software bitmap cache. Cache the Drive
+        // controls on either side independently when the slot is in the header.
+        val bar = (if (session.board == Board.DRIVE && !header) DriveStrip(this).also { driveHeader = it }
             else LinearLayout(this)).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(inset, 0, inset, 0)
@@ -1230,24 +1259,53 @@ class MainActivity : Activity() {
             Page.WATCH -> "Watch"
             Page.OBD -> "Standard OBD"
         }
-        val switchable = session.board == Board.DRIVE && landscape()
         val gauges = switchable && prefs.getBoolean(DRIVE_GAUGES, false)
-        val compactBar = switchable && resources.configuration.screenWidthDp < 740
+        val compactBar = if (header) config.screenWidthDp < 1240 || config.fontScale > 1.15f
+            else switchable && config.screenWidthDp < 740
+        headerFits = if (horizontal) false else null
+        (adSlot.parent as? ViewGroup)?.removeView(adSlot)
+        adSlot.inHeader(header)
         val heading = TextView(this).apply {
             val name = car.name.replace(" ", "  ")
             val shown = if (car.trial) "${car.name} · trial" else name
-            text = if (phone() || compactBar) shown else "$shown      /      $title"
+            text = when {
+                header && (compactBar || switchable) -> "$shown\n$title"
+                phone() || compactBar -> shown
+                else -> "$shown      /      $title"
+            }
             setTextColor(if (car.trial) AMBER else Color.WHITE)
             textSize = if (phone() || compactBar) 14f else 17f
             typeface = Typeface.DEFAULT_BOLD
-            setCompoundDrawables(icons.brand(), null, null, null)
+            if (!(header && switchable && compactBar)) setCompoundDrawables(icons.brand(), null, null, null)
             compoundDrawablePadding = dp(8)
-            if (switchable) {
-                maxLines = 1
+            if (switchable || header) {
+                maxLines = if (header) 2 else 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
             }
         }
-        if (switchable) {
+        if (header) {
+            // Equal weights keep the ad centred independently of the status or the car name.
+            val left = (if (switchable) DriveStrip(this).also { driveHeader = it } else LinearLayout(this)).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                if (switchable) {
+                    addView(driveModes(gauges, iconsOnly = compactBar))
+                    heading.setPadding(dp(6), 0, 0, 0)
+                }
+                addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
+            }
+            bar.addView(left, LinearLayout.LayoutParams(0, -2, 1f))
+            bar.addView(adSlot, LinearLayout.LayoutParams(adSlot.headerWidth, adSlot.headerHeight))
+            // The window can include a cutout or side navigation. Use the bar's real
+            // width, not just screenWidthDp, before requesting a fixed-size creative.
+            val minSide = dp(if (compactBar) 168 else 400)
+            bar.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                val fits = v.width - 2 * inset >= adSlot.headerWidth + 2 * minSide
+                if (adSlot.parent === v && headerFits != fits) {
+                    headerFits = fits
+                    updateAds()
+                }
+            }
+        } else if (switchable) {
             bar.addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
             bar.addView(driveModes(gauges))
         } else bar.addView(heading)
@@ -1255,14 +1313,23 @@ class MainActivity : Activity() {
             textSize = if (phone() || compactBar) 13f else 16f
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             setPadding(dp(8), 0, dp(10), 0)
+            if (header) {
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }
         }
-        val actions = if (switchable) LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            bar.addView(this, LinearLayout.LayoutParams(0, -2, 1f))
+        val actions = if (switchable || header) {
+            val group = if (switchable && header) DriveStrip(this).also { driveActions = it } else LinearLayout(this)
+            group.gravity = Gravity.CENTER_VERTICAL
+            bar.addView(group, LinearLayout.LayoutParams(0, -2, 1f))
+            group
         } else bar
         actions.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
         actions.addView(button(if (reading) "Stop" else "Read") { setReading(!reading) }.apply { isEnabled = !busy })
-        root.addView(bar, LinearLayout.LayoutParams(-1, -2))
+        // Reuse the two 4 dp body margins and 4 dp of tab height. Do this in
+        // pixels so fractional densities retain the original no-ad body height.
+        val barHeight = if (header) dp(46) + 2 * dp(4) + dp(52) - dp(48) else -2
+        root.addView(bar, LinearLayout.LayoutParams(-1, barHeight))
         root.rule()
         val body = when (page) {
             Page.LIVE -> liveView(gauges)
@@ -1274,11 +1341,11 @@ class MainActivity : Activity() {
             Page.WATCH -> watchView()
             Page.OBD -> obdView()
         }
-        root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f).apply { setMargins(inset, dp(4), inset, dp(4)) })
-        (adSlot.parent as? ViewGroup)?.removeView(adSlot)
-        root.addView(adSlot, LinearLayout.LayoutParams(-1, -2))
+        val gap = if (header) 0 else dp(4)
+        root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f).apply { setMargins(inset, gap, inset, gap) })
+        if (!horizontal) root.addView(adSlot, LinearLayout.LayoutParams(-1, -2))
         root.rule()
-        root.addView(navigation())
+        root.addView(navigation(if (header) 48 else if (phone()) 60 else 52))
         setContentView(root)
         setStatus(statusText, statusColor)
         updateBack()
@@ -1286,7 +1353,7 @@ class MainActivity : Activity() {
         updateAds()
     }
 
-    private fun navigation() = (if (session.board == Board.DRIVE) DriveStrip(this) else LinearLayout(this)).apply {
+    private fun navigation(heightDp: Int) = (if (session.board == Board.DRIVE) DriveStrip(this) else LinearLayout(this)).apply {
         val selected = when (page) {
             Page.LIVE -> board
             Page.DETAIL -> 0                    // opened from the overview
@@ -1331,7 +1398,7 @@ class MainActivity : Activity() {
                     else setCompoundDrawables(icon, null, null, null)
                 })
             }
-            addView(tab, LinearLayout.LayoutParams(0, dp(if (phone()) 60 else 52), 1f))
+            addView(tab, LinearLayout.LayoutParams(0, dp(heightDp), 1f))
         }
     }
 
@@ -1351,8 +1418,8 @@ class MainActivity : Activity() {
         showValues()
     }
 
-    private fun driveModes(gauges: Boolean) = LinearLayout(this).apply {
-        val widthDp = resources.configuration.screenWidthDp
+    private fun driveModes(gauges: Boolean, iconsOnly: Boolean = false) = LinearLayout(this).apply {
+        val widthDp = if (iconsOnly) 0 else resources.configuration.screenWidthDp
         background = panel()
         val choices = ArrayList<(Boolean) -> Unit>(2)
         fun option(label: String, dial: Boolean) {

@@ -139,10 +139,13 @@ class DriveGaugesReview {
         check(root().getChildAt(root().childCount - 1) === navigation)
         check(field("snapshot").get(a) === sample && button("Gauges")?.isSelected == true)
         render("gauges")
-        if (device != "compact") {
-            for (label in listOf("Gauges","Energy Flow")) {
-                val tab = checkNotNull(button(label))
+        for (label in listOf("Gauges","Energy Flow")) {
+            val tab = checkNotNull(button(label))
+            if (device == "box") {
                 check(tab.text == label && tab.layout.lineCount == 1 && tab.layout.getEllipsisCount(0) == 0)
+            } else {
+                check(tab.text.isEmpty() && tab.contentDescription == label && tab.tooltipText == label)
+                check(tab.compoundDrawables[0] != null && tab.width >= 44 * a.resources.displayMetrics.density)
             }
         }
         check(views().filterIsInstance<DriveDial>().map { it.scale } == listOf(DriveDial.Scale.POWER, DriveDial.Scale.MOTOR))

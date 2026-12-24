@@ -30,8 +30,8 @@ android {
         applicationId = "app.maxus9.dash"
         minSdk = 26
         targetSdk = 36
-        versionCode = 31
-        versionName = "0.22.0"
+        versionCode = 32
+        versionName = "0.23.0"
     }
     // github: APK on GitHub releases, installs its own updates (src/github).
     // play: AAB for Google Play, no updater and no install permissions (src/play).
@@ -73,11 +73,13 @@ android {
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
 dependencies {
-    // The only outside libraries: Google's banner ads, the consent form (EEA/UK)
-    // and Google Play Billing for "Remove ads".
+    // The only outside libraries: Google's banner ads, the consent form (EEA/UK),
+    // Google Play Billing for "Remove ads" and, in the Play build, Play's update check.
     implementation("com.google.android.gms:play-services-ads:25.6.0")
     implementation("com.google.android.ump:user-messaging-platform:4.0.0")
     implementation("com.android.billingclient:billing:9.2.1")
+    // Play build only: Play tells the app that a new version is on the store.
+    "playImplementation"("com.google.android.play:app-update:2.1.0")
     if (project.hasProperty("dashReview")) {
         testImplementation("org.robolectric:robolectric:4.14.1")
     }

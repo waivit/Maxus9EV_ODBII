@@ -38,6 +38,8 @@ class Updater(private val app: Context, private val log: (String) -> Unit, priva
     var problem = ""; private set
     /** True while the app may be about to be replaced. */
     val busy get() = state == Update.DOWNLOADING || state == Update.INSTALLING
+    /** The version on offer, so the app asks once per version. Null = none. */
+    val offered: String? get() = if (state == Update.AVAILABLE) release?.version else null
 
     private val installed: PackageInfo get() = app.packageManager.getPackageInfo(app.packageName, 0)
 
@@ -78,6 +80,11 @@ class Updater(private val app: Context, private val log: (String) -> Unit, priva
             work({ commit(file) }, {}, { failed("Could not start the installation") })
         }, { failed("The download failed or the file is not valid · try again") })
     }
+
+    /** The Play build's way in; here the app's own button does it (install permission first). */
+    @Suppress("UNUSED_PARAMETER")
+    fun start(activity: android.app.Activity) = Unit
+    fun finish() = Unit
 
     /** The system dialog was left without an answer reaching the app. */
     fun onResume() { if (state == Update.INSTALLING && asked) failed("") }

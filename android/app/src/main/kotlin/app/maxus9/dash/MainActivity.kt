@@ -12,6 +12,7 @@ import app.maxus9.dash.Palette.LINE
 import app.maxus9.dash.Palette.AMBER
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.bluetooth.BluetoothAdapter
@@ -55,6 +56,7 @@ import app.maxus9.dash.core.Seen
 import app.maxus9.dash.core.Step
 import app.maxus9.dash.core.Answer
 import app.maxus9.dash.core.Board
+import app.maxus9.dash.core.Demo
 import app.maxus9.dash.core.CheckResult
 import app.maxus9.dash.core.CarProfile
 import app.maxus9.dash.core.ClearPermit
@@ -147,6 +149,17 @@ class MainActivity : Activity() {
     private var setupNote = ""
     /** The last phase of the link, so a tap on the status knows what to fix. Null after a new start. */
     private var lastPhase: Phase? = null
+    /** Sample data instead of a car, or null. Only while the app runs: never saved. */
+    private var demo: Demo? = null
+    private var demoSince = 0L
+    private val demoTick = object : Runnable {
+        override fun run() {
+            val d = demo ?: return
+            val now = SystemClock.elapsedRealtime()
+            onSnapshot(d.snapshot(now, demoSince, SystemClock::elapsedRealtime))
+            window.decorView.postDelayed(this, 1000)
+        }
+    }
     private var bleList: LinearLayout? = null
     private lateinit var updater: Updater
     private lateinit var status: TextView
@@ -280,6 +293,7 @@ class MainActivity : Activity() {
             if (session.board != Board.DRIVE || driveValidity != driveValidity(snapshot)) showValues()
             showWatch()
             updateAds()
+            offerUpdate()
             window.decorView.postDelayed(this, 1000)
         }
     }
@@ -337,7 +351,8 @@ class MainActivity : Activity() {
 
     /** Losing the adapter is distinct from missing speed on a live link. */
     private fun updateAds() {
-        val moving = Flow.moving(snapshot)
+        // The demo's motion is made up: the phone is not moving, so the parked rule applies.
+        val moving = if (demo != null) false else Flow.moving(snapshot)
         val now = SystemClock.elapsedRealtime()
         if (moving == false) { if (stillSince == 0L) stillSince = now } else stillSince = 0L
         val onDrive = page == Page.LIVE && session.board == Board.DRIVE
@@ -368,11 +383,14 @@ class MainActivity : Activity() {
         tripSaved = trip.fullMinutes
     }
 
-    private fun saveTrip() { trips.save(car.id, trip.save()); tripSaved = trip.fullMinutes }
+    /** The demo trip is never stored: it would mix with the car's own. */
+    private fun saveTrip() { if (demo != null) return; trips.save(car.id, trip.save()); tripSaved = trip.fullMinutes }
 
     /** Nothing on the screen may come from the car before. */
     private fun chooseCar(c: CarProfile) {
         if (c === car || busy || updater.busy) return
+        val wasDemo = demo != null
+        if (wasDemo) stopDemo()
         stopRecording()
         endDrive()
         endWatch()
@@ -393,6 +411,7 @@ class MainActivity : Activity() {
         newTrip(keep = !autoReset)
         connect()
         build()
+        if (wasDemo) startDemo()
     }
 
     // Reading runs only while the screen is visible.
@@ -401,6 +420,7 @@ class MainActivity : Activity() {
         registerReceiver(btState, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
         connect()
         window.decorView.postDelayed(ticker, 1000)
+        if (demo != null) window.decorView.post(demoTick)
         updater.checkIfDue()
         checkIn.runIfDue()
     }
@@ -413,6 +433,7 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         window.decorView.removeCallbacks(ticker)
+        window.decorView.removeCallbacks(demoTick)
         cancelLogRefresh()
         finder.stop()
         session.stop()
@@ -500,6 +521,8 @@ class MainActivity : Activity() {
         // Let the screen sleep as usual while nothing is being read.
         val keepOn = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         if (reading) window.addFlags(keepOn) else window.clearFlags(keepOn)
+        // Nothing is sent to any adapter while the demo runs.
+        if (demo != null) { setStatus(Demo.STATUS, AMBER); return }
         if (!reading) { setStatus("Stopped · the ELM327 is free for other apps", MUTED); return }
         val bt = adapter
         when {
@@ -535,9 +558,40 @@ class MainActivity : Activity() {
     }
 
     private fun choose(address: String, name: String, ble: Boolean) {
+        stopDemo()
         finder.stop()
         prefs.edit().putString("device", address).putString("deviceName", name).putBoolean("deviceBle", ble).apply()
         setReading(true)
+    }
+
+    // ---------------------------- demo ----------------------------
+
+    /** Sample data on every page, for someone without a car or an adapter. */
+    private fun startDemo() {
+        if (demo != null || busy || updater.busy || driving) return
+        if (car.generic) { say("Choose a car first: the demo shows that car's pages"); return }
+        stopRecording()
+        saveTrip()
+        demo = Demo(car)
+        demoSince = SystemClock.elapsedRealtime()
+        // Its own trip and distance scale: nothing it shows is learned or kept.
+        scale = TurnsPerKm(TurnsPerKm.NEEDED_KM.toDouble(), TurnsPerKm.NEEDED_KM * Demo.TURNS_PER_KM)
+        trip = Trip.restore(null, scale, car.has(Pid.SPEED))
+        connect()
+        build()
+        window.decorView.removeCallbacks(demoTick)
+        window.decorView.post(demoTick)
+        say("Demo: the values are made up, not from a car")
+    }
+
+    private fun stopDemo() {
+        if (demo == null) return
+        demo = null
+        window.decorView.removeCallbacks(demoTick)
+        snapshot = null
+        newTrip(keep = true)
+        connect()
+        build()
     }
 
     // ---------------------------- setup ----------------------------
@@ -576,7 +630,7 @@ class MainActivity : Activity() {
 
     /** What stops reading now and can be fixed by the user, or null. */
     private fun problem(): Problem? {
-        if (!reading) return null
+        if (!reading || demo != null) return null
         val bt = adapter ?: return null
         return when {
             !hasPermission() -> Problem.NOT_ALLOWED
@@ -716,6 +770,7 @@ class MainActivity : Activity() {
                 text("2. Switch the car on (READY)", Color.WHITE)
                 text("Any ELM327 works, Bluetooth or BLE: the app finds out which kind yours is. It only reads data and never changes anything in the car")
                 main("Next") { nextStep() }
+                row(NO_ADAPTER_DEMO) { closeSetup(false); startDemo() }
             }
             Step.ALLOW -> {
                 title("Allow Bluetooth")
@@ -742,6 +797,7 @@ class MainActivity : Activity() {
                         "On Android 11 or older, location must also be on")
                     row("Search again") { startSearch() }
                 }
+                row(NO_ADAPTER_DEMO) { closeSetup(false); startDemo() }
             }
             Step.CONNECT -> {
                 title("Connecting")
@@ -842,25 +898,66 @@ class MainActivity : Activity() {
         Phase.NO_PROFILE -> setStatus("ELM327 connected · no profile for this car yet", AMBER)
     }.also { if (p == Phase.UNKNOWN_ADAPTER) fillBle() }.also { carLine?.update(carText()) }.also { lastPhase = p; onSetupPhase(p) }
 
-    private fun onSnapshot(s: Snapshot) { snapshot = s; trip.add(s); if (trip.fullMinutes != tripSaved) saveTrip(); record(s); showValues(); updateAds() }
+    private fun onSnapshot(s: Snapshot) {
+        snapshot = s
+        trip.add(s)
+        if (demo == null) { if (trip.fullMinutes != tripSaved) saveTrip(); record(s) }   // a demo is never recorded
+        showValues()
+        updateAds()
+    }
 
     // ---------------------------- app update ----------------------------
 
     private fun onUpdate() {
+        offerUpdate()
         updateLine?.text = updateText()
         if (updater.state == updateShown && updater.problem.isEmpty()) return
         updateShown = updater.state
         if (target == null) build()                // never disturb the clear confirmation
     }
 
+    /** Asked once this run, so "Later" is not asked again at once. */
+    private var restartAsked = false
+
+    /**
+     * A dialog when a new version is ready: once per version, never while the car is read and
+     * may be moving. "Later" keeps the line and the mark on the Settings tab.
+     */
+    private fun offerUpdate() {
+        if (isFinishing || target != null || busy) return
+        val maybeDriving = demo == null && session.ready && Flow.moving(snapshot) != false
+        if (maybeDriving) return
+        val v = updater.offered
+        if (updater.state == Update.AVAILABLE && v != null && prefs.getString("updateOffered", null) != v) {
+            prefs.edit().putString("updateOffered", v).apply()
+            AlertDialog.Builder(this)
+                .setTitle("Update available")
+                .setMessage(if (updater.selfUpdate) "Version $v of EVLiveCheck is ready." else "A new version of EVLiveCheck is on Google Play.")
+                .setPositiveButton("Update") { _, _ -> if (updater.selfUpdate) startUpdate() else updater.start(this) }
+                .setNegativeButton("Later", null)
+                .show()
+        }
+        // Play build: downloaded in the background, installed when the user says so.
+        if (!updater.selfUpdate && updater.state == Update.INSTALLING && !restartAsked) {
+            restartAsked = true
+            AlertDialog.Builder(this)
+                .setTitle("Update downloaded")
+                .setMessage("EVLiveCheck closes for a moment and opens again.")
+                .setPositiveButton("Restart now") { _, _ -> updater.finish() }
+                .setNegativeButton("Later", null)
+                .show()
+        }
+    }
+
     private fun updateText() = when (updater.state) {
         Update.IDLE -> updater.problem
         Update.CHECKING -> "Checking for updates…"
         Update.CURRENT -> "This is the latest version"
-        Update.AVAILABLE -> "Version ${updater.release?.version} is available" +
+        Update.AVAILABLE -> (if (updater.selfUpdate) "Version ${updater.release?.version} is available" else "A new version is on Google Play") +
             updater.problem.let { if (it.isEmpty()) "" else " · $it" }
         Update.DOWNLOADING -> "Downloading ${updater.percent}%"
-        Update.INSTALLING -> "Installing · the app closes by itself, then open it again"
+        Update.INSTALLING -> if (updater.selfUpdate) "Installing · the app closes by itself, then open it again"
+            else "The update is downloaded · restart to install it"
     }
 
     private fun startUpdate() {
@@ -879,6 +976,7 @@ class MainActivity : Activity() {
 
     private fun startScan() {
         if (busy || updater.busy) return
+        if (demo != null) { say("Scan needs a car · stop the demo first"); return }
         scan = null
         cleared = null
         forgetLines()
@@ -1453,6 +1551,7 @@ class MainActivity : Activity() {
         statusText = text; statusColor = color
         val label = when {
             text == "Reading from the car" -> "LIVE"
+            text == Demo.STATUS && headerFits != null -> "DEMO"
             headerFits != null && text.startsWith("Stopped ·") -> "Stopped"
             headerFits != null && text.startsWith("No ELM327 chosen") -> "No ELM327"
             else -> text
@@ -1613,7 +1712,7 @@ class MainActivity : Activity() {
             group
         } else bar
         actions.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
-        actions.addView(button(if (reading) "Stop" else "Read") { setReading(!reading, pressed = true) }.apply { isEnabled = !busy })
+        actions.addView(if (demo != null) button(STOP_DEMO) { stopDemo() } else button(if (reading) "Stop" else "Read") { setReading(!reading, pressed = true) }.apply { isEnabled = !busy })
         // Reuse the two 4 dp body margins and 4 dp of tab height. Do this in
         // pixels so fractional densities retain the original no-ad body height.
         val barHeight = if (header) dp(46) + 2 * dp(4) + dp(52) - dp(48) else -2
@@ -2611,12 +2710,18 @@ class MainActivity : Activity() {
             if (updater.selfUpdate) to.addView(button(if (found) "Update to ${updater.release?.version}" else "Check for updates") {
                 if (found) startUpdate() else updater.check()
             }.apply { isEnabled = !updater.busy && updater.state != Update.CHECKING && !busy }, LinearLayout.LayoutParams(-2, -2))
+            // Play build: Play downloads, then installs on "Restart".
+            else if (found) to.addView(button("Update") { updater.start(this@MainActivity) }, LinearLayout.LayoutParams(-2, -2))
+            else if (updater.state == Update.INSTALLING) to.addView(button("Restart to update") { updater.finish() },
+                LinearLayout.LayoutParams(-2, -2))
         }
         if (news) { update(col); col.rule() }
         line("Bluetooth adapters", Color.WHITE, 24f)
         // The guided way: finds both kinds, pairs inside the app and asks the car its model.
         col.addView(button(SET_UP) { openSetup() }.apply { isEnabled = !busy },
             LinearLayout.LayoutParams(-2, -2))
+        col.addView(if (demo != null) button(STOP_DEMO) { stopDemo() } else button(TRY_DEMO) { startDemo() }
+            .apply { isEnabled = !busy && !driving && !car.generic }, LinearLayout.LayoutParams(-2, -2))
         val bt = adapter
         if (!hasPermission()) {
             line("The app is not allowed to use Bluetooth yet", RED)
@@ -2791,6 +2896,9 @@ class MainActivity : Activity() {
         const val ASK_SETUP = 3
         const val ASK_BLUETOOTH = 4
         const val SET_UP = "Set up the adapter"
+        const val TRY_DEMO = "Try the demo"
+        const val STOP_DEMO = "Stop demo"
+        const val NO_ADAPTER_DEMO = "No adapter yet? Try the demo"
         /** Setup buttons drawn like the main action of a page. */
         val PRIMARY = setOf(SET_UP, "Next", "Allow", "Open the app's settings", "Turn on Bluetooth", "Done")
         val HINTS = listOf("OBD", "ELM", "VLINK", "V-LINK")

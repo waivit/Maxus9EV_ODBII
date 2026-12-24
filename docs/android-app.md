@@ -32,6 +32,7 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | – | Paid "Remove ads" in Settings, Google Play Billing (0.20.0) | desk: decision unit-tested. A purchase needs a Play test track: pending |
 | – | Landscape: the banner moves into the top bar, pages keep their full height (0.21.0) | Galaxy A37 (Android 17), test ads: top bar banner on Overview and Drive, mode switch and Stop work. Not seen on the box yet |
 | – | First start: a setup finds and pairs the adapter inside the app and asks the car its model; problems take you to their fix (0.22.0) | desk: unit tests, traces unchanged. Phone and car pending |
+| – | Demo with made-up values for people without a car or adapter; a dialog when a new version is ready, also in the Play build (0.23.0) | desk: unit tests (DemoTest). Phone pending; the Play update only after 0.23.0 is on the test track |
 | – | Updates also from meritrise/EVLiveCheck, the repository's next home (0.20.2) | desk: unit tests only. The move itself has not happened yet |
 | – | Ad fixes found on a phone (0.20.1): large banner at most 120 dp and only on screens 600 dp high or more, no ads under 400 dp, "not offered yet" text | 0.20.0 tried on a Galaxy A37, Android 17, test ads: Back, screen edges and the ad rule worked |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
@@ -59,6 +60,16 @@ plug in, allow Bluetooth, turn it on, choose the adapter, connect, find the car.
 - A red status ends with "tap to fix". A tap, or pressing Read, goes straight to the fix:
   Android's own question for Bluetooth permission and for Bluetooth off, otherwise the
   setup at the right step. A reconnect while driving never changes the page.
+
+**Demo (from 0.23.0).** *No adapter yet? Try the demo* in the setup, or *Try the demo* on
+Settings, fills every page with made-up values: a 10 minute loop of parked, city with
+stops, highway, slowing down with regen, parked. It is computed in `core/Demo.kt` for the
+chosen car, inside that profile's ranges; nothing comes from a car or a file.
+- The status says "DEMO · sample data, not from a car" ("DEMO" in the landscape top bar).
+- Nothing is sent to any adapter. Scan, recording and the field kit do not run, and the
+  demo trip and its distance are never stored or learned.
+- Ads follow the parked rule: the demo's motion is not the phone's.
+- *Stop demo* in the top bar, choosing an adapter, or closing the app ends it.
 
 The way before 0.22.0 still works:
 1. Turn the ESP32 off. The ELM327 accepts one client at a time.
@@ -360,6 +371,12 @@ Gear P, READY, ESP32 off. Stop at the first step that fails.
 5. Only then consider clearing all.
 
 ## Updates inside the app
+
+**A dialog when a version is ready (from 0.23.0).** Once per version, and never while a car
+is read and may be moving: *Update* or *Later*. *Later* keeps the line on Settings and the
+mark on its tab. The GitHub build then downloads as below. The Play build asks Play on the
+device (In-App Updates, flexible): Play downloads in the background, then *Restart now*
+installs it. Play reports nothing for a build that was not installed from Play.
 Only the **GitHub build** does this (see Two builds). From 0.4.0 the app checks this repo's GitHub releases when it opens, at most once
 every 6 hours, or with **Settings → Check for updates**. Nothing is downloaded or
 installed until **Update to …** is pressed. Scanning and clearing are locked

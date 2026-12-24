@@ -11,6 +11,8 @@ import android.os.SystemClock
 import app.maxus9.dash.core.BleLink
 import app.maxus9.dash.core.Board
 import app.maxus9.dash.core.CarCheck
+import app.maxus9.dash.core.CarFind
+import app.maxus9.dash.core.CarFinder
 import app.maxus9.dash.core.CarProfile
 import app.maxus9.dash.core.ClearPermit
 import app.maxus9.dash.core.ClearReport
@@ -106,6 +108,12 @@ class ObdSession(
         val r = DtcClearer(elm, car).run(permits, step)
         ({ onClearDone(r) })
     }, { onClearDone(null) }))
+
+    /** Asks which model the car is, with each profile's own identify read. False if not connected. */
+    fun detect(cars: List<CarProfile>, done: (CarFind?) -> Unit): Boolean = submit(Job({ elm, _, _ ->
+        val r = CarFinder(cars).find(elm)
+        ({ done(r) })
+    }, { done(null) }))
 
     /** Reads what one ECU stored with one code. */
     fun freeze(ecu: String, dtc: Dtc): Boolean = submit(Job({ elm, _, _ ->

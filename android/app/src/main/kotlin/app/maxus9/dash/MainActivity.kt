@@ -12,6 +12,7 @@ import app.maxus9.dash.Palette.LINE
 import app.maxus9.dash.Palette.AMBER
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
@@ -36,6 +37,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
@@ -45,6 +47,12 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import app.maxus9.dash.core.AdRule
+import app.maxus9.dash.core.Adapters
+import app.maxus9.dash.core.CarFind
+import app.maxus9.dash.core.Fix
+import app.maxus9.dash.core.Problem
+import app.maxus9.dash.core.Seen
+import app.maxus9.dash.core.Step
 import app.maxus9.dash.core.Answer
 import app.maxus9.dash.core.Board
 import app.maxus9.dash.core.CheckResult
@@ -126,7 +134,19 @@ class MainActivity : Activity() {
     private lateinit var car: CarProfile       // the chosen one
     private var carLine: TextView? = null
     private lateinit var session: ObdSession
-    private val finder by lazy { BleFinder(HINTS, ::fillBle) }
+    private val finder by lazy { BleFinder(HINTS) { fillBle(); fillSetup() } }
+    private val classic by lazy { ClassicFinder(applicationContext, ::addLog, ::fillSetup) }
+    /** The setup dialog while it is open, with the step it shows. */
+    private var setup: Dialog? = null
+    private var setupBody: LinearLayout? = null
+    private var setupStep = Step.PLUG
+    /** The car was found or chosen during this setup. */
+    private var carKnown = false
+    private var carFind: CarFind? = null
+    private var findingCar = false
+    private var setupNote = ""
+    /** The last phase of the link, so a tap on the status knows what to fix. Null after a new start. */
+    private var lastPhase: Phase? = null
     private var bleList: LinearLayout? = null
     private lateinit var updater: Updater
     private lateinit var status: TextView
@@ -267,7 +287,7 @@ class MainActivity : Activity() {
     private val btState = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             when (i.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)) {
-                BluetoothAdapter.STATE_ON, BluetoothAdapter.STATE_OFF -> { connect(); build() }
+                BluetoothAdapter.STATE_ON, BluetoothAdapter.STATE_OFF -> { connect(); build(); if (setup != null) nextStep() }
             }
         }
     }
@@ -293,7 +313,9 @@ class MainActivity : Activity() {
         checkIn = CheckIn(prefs) { line -> runOnUiThread { addLog(line) } }
         billing = Billing(applicationContext, prefs, { line -> runOnUiThread { addLog(line) } }, ::onBilling)
         build()
-        if (!hasPermission()) requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 1)
+        // A first start opens the setup, which asks for Bluetooth itself.
+        if (state == null && Fix.firstStart(prefs.getBoolean("setupDone", false), adapterSaved())) openSetup()
+        else if (!hasPermission()) requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 1)
         billing.start()
         startAds()
     }
@@ -407,8 +429,19 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(code: Int, p: Array<out String>, r: IntArray) {
         if (code == ASK_FIND) { if (mayFind()) findBle() else finder.refused(); return }
+        if (code == ASK_SETUP && !mayAll()) {
+            prefs.edit().putInt("refusals", prefs.getInt("refusals", 0) + 1).apply()
+        }
         connect()
         build()
+        if (setup != null) nextStep()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        @Suppress("DEPRECATION") super.onActivityResult(code, result, data)
+        // Bluetooth on: the state broadcast follows, this only moves the setup on.
+        if (code == ASK_BLUETOOTH && setup != null) nextStep()
     }
 
     /** One step back inside the app. False on Live: then Back leaves the app. */
@@ -463,6 +496,7 @@ class MainActivity : Activity() {
         snapshot = null
         showValues()
         abandonScan()
+        lastPhase = null
         // Let the screen sleep as usual while nothing is being read.
         val keepOn = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         if (reading) window.addFlags(keepOn) else window.clearFlags(keepOn)
@@ -470,19 +504,20 @@ class MainActivity : Activity() {
         val bt = adapter
         when {
             bt == null -> setStatus("This device has no Bluetooth the app can use", RED)
-            !hasPermission() -> setStatus("Bluetooth is not allowed yet · open Settings", RED)
-            !bt.isEnabled -> setStatus("Bluetooth is off · turn it on in the system settings", RED)
+            !hasPermission() -> setStatus("Bluetooth is not allowed yet · ${Fix.TAP}", RED)
+            !bt.isEnabled -> setStatus("Bluetooth is off · ${Fix.TAP}", RED)
             else -> chosenDevice(bt)?.let { session.start(it, car) }
-                ?: setStatus("No ELM327 chosen · open Settings", RED)
+                ?: setStatus("No ELM327 chosen · ${Fix.TAP}", RED)
         }
     }
 
-    private fun setReading(on: Boolean) {
+    private fun setReading(on: Boolean, pressed: Boolean = false) {
         if (busy) return
         reading = on
         prefs.edit().putBoolean("reading", on).apply()
         connect()
         build()
+        if (on && Fix.opens(pressed)) problem()?.let(::fix)
     }
 
     /**
@@ -503,6 +538,257 @@ class MainActivity : Activity() {
         finder.stop()
         prefs.edit().putString("device", address).putString("deviceName", name).putBoolean("deviceBle", ble).apply()
         setReading(true)
+    }
+
+    // ---------------------------- setup ----------------------------
+
+    /** Someone who used the app before has an adapter: saved, or the one paired device that looks like one. */
+    private fun adapterSaved(): Boolean {
+        if (prefs.contains("device")) return true
+        val bt = adapter ?: return false
+        return hasPermission() && bt.isEnabled && chosenDevice(bt) != null
+    }
+
+    /** Both Bluetooth permissions: talking to the adapter and finding it. */
+    private fun mayAll() = hasPermission() && mayFind()
+
+    private fun askAll() {
+        if (Fix.toSystemPage(prefs.getInt("refusals", 0))) {
+            // Android no longer shows its question: open the app's own system page.
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+            return
+        }
+        val wanted = if (Build.VERSION.SDK_INT >= 31) arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN)
+            else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        requestPermissions(wanted, ASK_SETUP)
+    }
+
+    @SuppressLint("MissingPermission")                 // asked only after BLUETOOTH_CONNECT was given
+    private fun askBluetooth() {
+        if (!hasPermission()) { askAll(); return }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), ASK_BLUETOOTH)
+        } catch (_: ActivityNotFoundException) {
+            startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+        }
+    }
+
+    /** What stops reading now and can be fixed by the user, or null. */
+    private fun problem(): Problem? {
+        if (!reading) return null
+        val bt = adapter ?: return null
+        return when {
+            !hasPermission() -> Problem.NOT_ALLOWED
+            !bt.isEnabled -> Problem.BLUETOOTH_OFF
+            chosenDevice(bt) == null -> Problem.NO_ADAPTER
+            lastPhase == Phase.UNKNOWN_ADAPTER || lastPhase == Phase.NOT_ELM ||
+                (lastPhase == Phase.WAITING && session.elsewhere) -> Problem.BAD_ADAPTER
+            lastPhase == Phase.OTHER_CAR -> Problem.OTHER_CAR
+            else -> null
+        }
+    }
+
+    /** Takes the user to where [p] is fixed: Android's own question where there is one, else the setup. */
+    private fun fix(p: Problem) = when (p) {
+        Problem.NOT_ALLOWED -> askAll()
+        Problem.BLUETOOTH_OFF -> askBluetooth()
+        else -> openSetup(Fix.step(p))
+    }
+
+    /** The setup as a dialog over the app. [at] = the step to start with. */
+    private fun openSetup(at: Step = Step.PLUG) {
+        carKnown = false
+        carFind = null
+        setupNote = ""
+        setupStep = at
+        val d = setup ?: Dialog(this).also { dlg ->
+            dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+            dlg.setOnDismissListener { closedSetup() }
+            setup = dlg
+        }
+        val body = column().apply { setPadding(dp(20), dp(16), dp(20), dp(16)) }
+        setupBody = body
+        d.setContentView(ScrollView(this).apply {
+            background = panel().apply { setColor(NIGHT); setStroke(dp(1), LINE) }
+            addView(body)
+        })
+        d.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        d.window?.setLayout(minOf((resources.displayMetrics.widthPixels * 0.94).toInt(), dp(640)), ViewGroup.LayoutParams.WRAP_CONTENT)
+        if (at == Step.FIND) startSearch()
+        if (at == Step.CAR) findCar()
+        if (!d.isShowing) d.show()
+        fillSetup()
+    }
+
+    private fun closedSetup() {
+        classic.close()
+        finder.stop()
+        setup = null
+        setupBody = null
+    }
+
+    private fun closeSetup(done: Boolean) {
+        if (done) prefs.edit().putBoolean("setupDone", true).apply()
+        setup?.dismiss()
+    }
+
+    /** The first step still to do. Entering a step starts what it needs. */
+    private fun nextStep() {
+        if (setup == null) return
+        val was = setupStep
+        // Permission and Bluetooth come first. Past them, the adapter is always chosen in the
+        // list (a saved one may be the wrong one); only a tap and the link move further.
+        val need = Fix.next(mayAll(), adapter?.isEnabled == true, chosen = true, linked = true, carKnown = true)
+        setupStep = when {
+            need != Step.DONE -> need
+            was == Step.CONNECT || was == Step.CAR -> was
+            else -> Step.FIND
+        }
+        if (setupStep == Step.FIND && was != Step.FIND) startSearch()
+        if (setupStep == Step.CAR && was != Step.CAR) findCar()
+        fillSetup()
+    }
+
+    /** The link moved on: the setup follows while it waits for it. */
+    private fun onSetupPhase(p: Phase) {
+        if (setup == null || setupStep != Step.CONNECT) return
+        if (session.ready) { setupStep = Step.CAR; findCar() }
+        fillSetup()
+    }
+
+    @SuppressLint("MissingPermission")                 // the step is reached only with both permissions
+    private fun startSearch() {
+        val bt = adapter ?: return
+        if (!mayAll() || !bt.isEnabled) return
+        setupNote = ""
+        classic.start(bt)
+        finder.start(bt)
+    }
+
+    /** One list from both searches. A BLE adapter is only ever used after the user picked it. */
+    private fun candidates(): List<Seen> = Adapters.merge(classic.found,
+        finder.found.map { Seen(it.address, it.name, true, false, it.rssi) })
+
+    @SuppressLint("MissingPermission")
+    private fun pick(s: Seen) {
+        val bt = adapter ?: return
+        classic.stop()
+        finder.stop()
+        setupNote = ""
+        if (s.ble) { setupStep = Step.CONNECT; choose(s.address, s.name, true); fillSetup(); return }
+        setupStep = Step.CONNECT
+        classic.pair(bt.getRemoteDevice(s.address)) { d ->
+            if (d != null) choose(s.address, s.name, false)
+            else { setupStep = Step.FIND; setupNote = "Pairing with ${s.name} did not work · try again, or choose another" }
+            fillSetup()
+        }
+        fillSetup()
+    }
+
+    /** Asks the car which model it is, once the adapter answers. */
+    private fun findCar() {
+        carFind = null
+        findingCar = session.detect(cars) { r ->
+            findingCar = false
+            carFind = r
+            if (r is CarFind.Found) { chooseCar(r.car); carKnown = true }
+            fillSetup()
+        }
+        if (!findingCar) setupNote = "The adapter is not answering yet · wait a moment, then Try again"
+        fillSetup()
+    }
+
+    /** Draws the step again. Called often: by both searches, the link and the car. */
+    private fun fillSetup() {
+        val body = setupBody ?: return
+        body.removeAllViews()
+        fun title(t: String) = body.line(t, Color.WHITE, 22f)
+        fun text(t: String, c: Int = MUTED) = body.line(t, c)
+        fun row(label: String, onClick: () -> Unit) = body.addView(button(label, onClick), LinearLayout.LayoutParams(-1, -2))
+        fun main(label: String, onClick: () -> Unit) = row(label, onClick)
+        val stepNo = setupStep.ordinal + 1
+        if (setupStep != Step.DONE) body.line("Step $stepNo of ${Step.DONE.ordinal}", BLUE, 14f)
+        when (setupStep) {
+            Step.PLUG -> {
+                title("Connect your ELM327 adapter")
+                text("1. Plug the adapter into the car's OBD socket. It is usually under the dashboard, near the driver's knees", Color.WHITE)
+                text("2. Switch the car on (READY)", Color.WHITE)
+                text("Any ELM327 works, Bluetooth or BLE: the app finds out which kind yours is. It only reads data and never changes anything in the car")
+                main("Next") { nextStep() }
+            }
+            Step.ALLOW -> {
+                title("Allow Bluetooth")
+                text("The app needs Bluetooth to talk to the adapter and to find it nearby. Nothing else is used", Color.WHITE)
+                if (Fix.toSystemPage(prefs.getInt("refusals", 0)))
+                    text("Android will not ask again: in the page that opens, choose Permissions → Nearby devices → Allow", AMBER)
+                main(if (Fix.toSystemPage(prefs.getInt("refusals", 0))) "Open the app's settings" else "Allow") { askAll() }
+            }
+            Step.BLUETOOTH -> {
+                title("Turn on Bluetooth")
+                if (adapter == null) text("This device has no Bluetooth the app can use", RED)
+                else main("Turn on Bluetooth") { askBluetooth() }
+            }
+            Step.FIND -> {
+                title("Choose your adapter")
+                val list = candidates()
+                val looking = classic.looking || finder.looking
+                text(if (looking) "Looking for adapters nearby…" else if (list.isEmpty()) "Nothing found" else
+                    "Tap yours. It is often called OBDII, OBD2, V-LINK, Vgate or ELM327", if (list.isEmpty() && !looking) AMBER else MUTED)
+                for (s in list.take(14)) row(Adapters.label(s)) { pick(s) }
+                if (setupNote.isNotEmpty()) text(setupNote, RED)
+                if (!looking) {
+                    if (list.isEmpty()) text("Plug the adapter in, switch the car on and close other OBD apps. " +
+                        "On Android 11 or older, location must also be on")
+                    row("Search again") { startSearch() }
+                }
+            }
+            Step.CONNECT -> {
+                title("Connecting")
+                val pairing = classic.pairing
+                if (pairing != null) {
+                    text("Pairing with ${pairing.name ?: "the adapter"}…", Color.WHITE)
+                    text("If Android asks for a PIN, type ${classic.pinNow} (or ${Adapters.PINS.last()})", AMBER)
+                } else {
+                    text(statusText, statusColor)
+                    when (lastPhase) {
+                        Phase.NOT_ELM, Phase.UNKNOWN_ADAPTER -> text("This device does not work as an ELM327 · choose another one", AMBER)
+                        Phase.WAITING -> text("Is the adapter plugged in and the car on? Close other OBD apps: the adapter takes one at a time")
+                        else -> Unit
+                    }
+                }
+                row("Back to the list") { setupStep = Step.FIND; startSearch(); fillSetup() }
+            }
+            Step.CAR -> {
+                title("Your car")
+                val r = carFind
+                when {
+                    findingCar -> text("Asking the car which model it is…", Color.WHITE)
+                    r is CarFind.Found -> {
+                        text("Found: ${r.car.name}" + (if (r.car.also.isEmpty()) "" else " · ${r.car.also}"), GREEN)
+                        if (r.car.trial) text("Values for this car were not checked in a car yet: they may be wrong", AMBER)
+                        main("Done") { closeSetup(true) }
+                    }
+                    else -> {
+                        text(when (r) {
+                            CarFind.Silent -> "The car did not answer · switch it on (READY), then Try again, or choose it below"
+                            CarFind.Unknown -> "The app does not know this car by itself · choose it below"
+                            else -> setupNote.ifEmpty { "The link to the adapter was lost · Try again" }
+                        }, AMBER)
+                        row("Try again") { setupNote = ""; findCar() }
+                        for (c in cars) row(c.name + (if (c.generic) " · no profile yet" else c.also.let { if (it.isEmpty()) "" else " · $it" })) {
+                            chooseCar(c); carKnown = true; carFind = CarFind.Found(c); fillSetup()
+                        }
+                    }
+                }
+            }
+            Step.DONE -> { title("Ready"); main("Done") { closeSetup(true) } }
+        }
+        if (setupStep != Step.DONE && !(setupStep == Step.CAR && carFind is CarFind.Found)) {
+            body.rule()
+            row("Not now") { closeSetup(false) }
+            if (setupStep == Step.PLUG) row("Don't show this again") { closeSetup(true) }
+        }
     }
 
     // ---------------------------- BLE adapters ----------------------------
@@ -542,19 +828,19 @@ class MainActivity : Activity() {
         Phase.LIVE -> setStatus("Reading from the car", GREEN)
         Phase.CONNECTING -> setStatus("Connecting to the ELM327…", AMBER)
         Phase.WAITING -> {
-            setStatus(if (session.elsewhere) "Adapter not found, but one with its name is near · choose it again in Settings"
+            setStatus(if (session.elsewhere) "Adapter not found, but one with its name is near · ${Fix.TAP}"
                 else "Cannot connect · trying again in $seconds s", RED)
             snapshot = null
             showValues()
             updateAds()
         }
         Phase.CAR_SILENT -> setStatus("ELM327 connected, but the car is silent · switch the car to READY", AMBER)
-        Phase.UNKNOWN_ADAPTER -> setStatus("The app does not know this BLE adapter · open Settings", RED)
-        Phase.NOT_ELM -> setStatus("This BLE device does not answer like an ELM327 · open Settings", RED)
-        Phase.OTHER_CAR -> setStatus("This is not a ${car.name} · choose the car in Settings", RED)
+        Phase.UNKNOWN_ADAPTER -> setStatus("The app does not know this BLE adapter · ${Fix.TAP}", RED)
+        Phase.NOT_ELM -> setStatus("This BLE device does not answer like an ELM327 · ${Fix.TAP}", RED)
+        Phase.OTHER_CAR -> setStatus("This is not a ${car.name} · ${Fix.TAP}", RED)
         Phase.UNSURE -> setStatus("Reading, but the car did not say its model · values may be wrong", AMBER)
         Phase.NO_PROFILE -> setStatus("ELM327 connected · no profile for this car yet", AMBER)
-    }.also { if (p == Phase.UNKNOWN_ADAPTER) fillBle() }.also { carLine?.update(carText()) }
+    }.also { if (p == Phase.UNKNOWN_ADAPTER) fillBle() }.also { carLine?.update(carText()) }.also { lastPhase = p; onSetupPhase(p) }
 
     private fun onSnapshot(s: Snapshot) { snapshot = s; trip.add(s); if (trip.fullMinutes != tripSaved) saveTrip(); record(s); showValues(); updateAds() }
 
@@ -1317,6 +1603,8 @@ class MainActivity : Activity() {
                 maxLines = 2
                 ellipsize = android.text.TextUtils.TruncateAt.END
             }
+            // A red status says "tap to fix": a tap goes straight to the fix.
+            setOnClickListener { problem()?.let(::fix) }
         }
         val actions = if (switchable || header) {
             val group = if (switchable && header) DriveStrip(this).also { driveActions = it } else LinearLayout(this)
@@ -1325,7 +1613,7 @@ class MainActivity : Activity() {
             group
         } else bar
         actions.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
-        actions.addView(button(if (reading) "Stop" else "Read") { setReading(!reading) }.apply { isEnabled = !busy })
+        actions.addView(button(if (reading) "Stop" else "Read") { setReading(!reading, pressed = true) }.apply { isEnabled = !busy })
         // Reuse the two 4 dp body margins and 4 dp of tab height. Do this in
         // pixels so fractional densities retain the original no-ad body height.
         val barHeight = if (header) dp(46) + 2 * dp(4) + dp(52) - dp(48) else -2
@@ -2326,6 +2614,9 @@ class MainActivity : Activity() {
         }
         if (news) { update(col); col.rule() }
         line("Bluetooth adapters", Color.WHITE, 24f)
+        // The guided way: finds both kinds, pairs inside the app and asks the car its model.
+        col.addView(button(SET_UP) { openSetup() }.apply { isEnabled = !busy },
+            LinearLayout.LayoutParams(-2, -2))
         val bt = adapter
         if (!hasPermission()) {
             line("The app is not allowed to use Bluetooth yet", RED)
@@ -2336,7 +2627,7 @@ class MainActivity : Activity() {
             line("Choose the ELM327 from the paired devices (it accepts one connection at a time, so close other OBD apps)", MUTED)
             val chosen = chosenDevice(bt)?.takeIf { !it.ble }?.device?.address
             val paired = ObdSession.paired(bt)
-            if (paired.isEmpty()) line("No paired devices · pair the ELM327 in the system settings (the PIN is often 1234)", RED)
+            if (paired.isEmpty()) line("No paired devices · Set up the adapter finds and pairs it", RED)
             for (d in paired) {
                 val mark = if (d.address == chosen) "✓ " else ""
                 col.addView(button(mark + (d.name ?: "unnamed")) {
@@ -2357,6 +2648,8 @@ class MainActivity : Activity() {
             chooseCar(c)
         }.apply { isEnabled = !busy && !updater.busy }, LinearLayout.LayoutParams(-2, -2))
         carLine = line(carText(), MUTED)
+        if (!car.generic || cars.any { !it.generic }) col.addView(button("Find my car") { findMyCar() }
+            .apply { isEnabled = session.ready && !busy && !updater.busy }, LinearLayout.LayoutParams(-2, -2))
         if (developer) {
             col.rule()
             line("Developer mode", Color.WHITE, 24f)
@@ -2407,6 +2700,19 @@ class MainActivity : Activity() {
         return ScrollView(this).apply { addView(body) }
     }
 
+    /** "Find my car" on Settings: the same question as in the setup, answered in a short message. */
+    private fun findMyCar() {
+        val asked = session.detect(cars) { r ->
+            when (r) {
+                is CarFind.Found -> { say("Your car: ${r.car.name}"); chooseCar(r.car) }
+                CarFind.Unknown -> say("The app does not know this car by itself · choose it in the list")
+                CarFind.Silent -> say("The car did not answer · switch it on (READY) and try again")
+                null -> say("The link to the adapter was lost")
+            }
+        }
+        say(if (asked) "Asking the car which model it is…" else "The adapter is not answering yet")
+    }
+
     /** The hidden way in: [DEV_TAPS] taps on the version within [DEV_MS]. */
     private fun tapVersion() {
         if (developer) return
@@ -2450,7 +2756,7 @@ class MainActivity : Activity() {
         minimumWidth = dp(56)
         minHeight = dp(46)
         minimumHeight = dp(46)
-        val primary = label == "Record CSV" || label == "Share the newest file" || label == "Scan codes" || label.startsWith("✓ ")
+        val primary = label == "Record CSV" || label == "Share the newest file" || label == "Scan codes" || label.startsWith("✓ ") || label in PRIMARY
         val fill = when {
             primary -> BLUE
             label == HOLD -> RED
@@ -2482,6 +2788,11 @@ class MainActivity : Activity() {
             Pid.SOC, Pid.DCDC_W, Pid.TEMP_LO, Pid.TEMP_HI, Pid.MOTOR_TEMP, Pid.REGEN)
         const val FIRST_CAR = "maxus9"
         const val ASK_FIND = 2
+        const val ASK_SETUP = 3
+        const val ASK_BLUETOOTH = 4
+        const val SET_UP = "Set up the adapter"
+        /** Setup buttons drawn like the main action of a page. */
+        val PRIMARY = setOf(SET_UP, "Next", "Allow", "Open the app's settings", "Turn on Bluetooth", "Done")
         val HINTS = listOf("OBD", "ELM", "VLINK", "V-LINK")
         const val HOLD = "Hold for 2 seconds to clear"
         const val INTRO = "Trouble codes are read only when you press Scan · use it while parked · " +

@@ -31,6 +31,7 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | – | Banner ads: large when parked, small while driving, none on Drive while driving (0.19.0) | desk: rule unit-tested, Google test ads only. Phone and car pending |
 | – | Paid "Remove ads" in Settings, Google Play Billing (0.20.0) | desk: decision unit-tested. A purchase needs a Play test track: pending |
 | – | Landscape: the banner moves into the top bar, pages keep their full height (0.21.0) | Galaxy A37 (Android 17), test ads: top bar banner on Overview and Drive, mode switch and Stop work. Not seen on the box yet |
+| – | First start: a setup finds and pairs the adapter inside the app and asks the car its model; problems take you to their fix (0.22.0) | desk: unit tests, traces unchanged. Phone and car pending |
 | – | Updates also from meritrise/EVLiveCheck, the repository's next home (0.20.2) | desk: unit tests only. The move itself has not happened yet |
 | – | Ad fixes found on a phone (0.20.1): large banner at most 120 dp and only on screens 600 dp high or more, no ads under 400 dp, "not offered yet" text | 0.20.0 tried on a Galaxy A37, Android 17, test ads: Back, screen edges and the ad rule worked |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
@@ -43,6 +44,23 @@ cut it into pieces. From 0.13.0 it also refuses `22 F18C`, the serial number, al
 among other DIDs, as it refuses `22 F190`. See the exception below.
 
 ## Use
+**First start (from 0.22.0).** A new user gets a setup dialog with one step at a time:
+plug in, allow Bluetooth, turn it on, choose the adapter, connect, find the car.
+- One search finds both kinds, Classic and BLE, so nobody has to know which ELM327 version
+  they have. Likely adapters come first by name. A device seen both ways is used as Classic.
+- An unpaired Classic adapter is paired inside the app. The app offers the PIN 1234, then
+  0000. If Android shows its own PIN box, the step says which PIN to type.
+- The car is found by itself: each profile's own identify read (MAXUS 9: 7E3 F194,
+  Aion V: 7E2 F197), service 22 only, nothing new for `SafetyGate.kt`. If no profile knows
+  the car, it is chosen from the list. This runs only in the setup and with **Find my car**
+  on Settings, never on every connection.
+- Someone with a saved adapter, or the one paired device that looks like one, never sees
+  the setup by itself. **Settings → Set up the adapter** opens it any time.
+- A red status ends with "tap to fix". A tap, or pressing Read, goes straight to the fix:
+  Android's own question for Bluetooth permission and for Bluetooth off, otherwise the
+  setup at the right step. A reconnect while driving never changes the page.
+
+The way before 0.22.0 still works:
 1. Turn the ESP32 off. The ELM327 accepts one client at a time.
 2. Pair the ELM327 in the box's Bluetooth settings (PIN 1234).
 3. Open the app and allow Bluetooth. It picks the paired device whose name

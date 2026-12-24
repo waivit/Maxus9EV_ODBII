@@ -198,7 +198,7 @@ class DashboardReview {
         for (cmd in link.sent.takeLast(10)) {
             cls.getDeclaredMethod("addLog", String::class.java).apply { isAccessible = true }.invoke(a, cmd)
         }
-        put("statusText", "Bluetooth is not allowed yet · open Settings")
+        put("statusText", "Bluetooth is not allowed yet · tap to fix")
         page(2)
         build.invoke(a)
         save(16)

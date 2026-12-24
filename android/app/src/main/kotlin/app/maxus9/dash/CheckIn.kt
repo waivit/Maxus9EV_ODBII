@@ -9,15 +9,15 @@ import kotlin.concurrent.thread
 /**
  * Counts how many devices use the app per day, without knowing which ones. Once
  * a day the app downloads one small file from this project's GitHub releases,
- * and GitHub counts downloads. No ID, no version and no car data is sent. The
- * switch is on the Connection page.
+ * and GitHub counts downloads. No ID, no version and no car data is sent.
+ * GitHub build only: the Play build never runs it (Play has its own statistics).
+ * There is no switch from 0.24.0; who turned it off earlier keeps it off.
  */
 class CheckIn(private val prefs: SharedPreferences, private val log: (String) -> Unit) {
     @Volatile private var running = false
 
-    var enabled: Boolean
-        get() = prefs.getBoolean("count_me", true)
-        set(on) = prefs.edit().putBoolean("count_me", on).apply()
+    val enabled: Boolean
+        get() = BuildConfig.FLAVOR != "play" && prefs.getBoolean("count_me", true)
 
     fun runIfDue() {
         val today = LocalDate.now(ZoneOffset.UTC).toString()

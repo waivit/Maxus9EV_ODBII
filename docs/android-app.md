@@ -33,6 +33,7 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | – | Landscape: the banner moves into the top bar, pages keep their full height (0.21.0) | Galaxy A37 (Android 17), test ads: top bar banner on Overview and Drive, mode switch and Stop work. Not seen on the box yet |
 | – | First start: a setup finds and pairs the adapter inside the app and asks the car its model; problems take you to their fix (0.22.0) | desk: unit tests, traces unchanged. Phone and car pending |
 | – | Demo with made-up values for people without a car or adapter; a dialog when a new version is ready, also in the Play build (0.23.0) | desk: unit tests (DemoTest). Phone pending; the Play update only after 0.23.0 is on the test track |
+| – | Settings: one Adapter section with one button, version and Play state, no daily-count checkbox; dual adapters BLE first with Classic fallback; one-word status with Connect (0.24.0) | desk: unit tests. Phone: Settings pending; the fallback needs a real dual adapter |
 | – | Updates also from meritrise/EVLiveCheck, the repository's next home (0.20.2) | desk: unit tests only. The move itself has not happened yet |
 | – | Ad fixes found on a phone (0.20.1): large banner at most 120 dp and only on screens 600 dp high or more, no ads under 400 dp, "not offered yet" text | 0.20.0 tried on a Galaxy A37, Android 17, test ads: Back, screen edges and the ad rule worked |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
@@ -48,7 +49,9 @@ among other DIDs, as it refuses `22 F190`. See the exception below.
 **First start (from 0.22.0).** A new user gets a setup dialog with one step at a time:
 plug in, allow Bluetooth, turn it on, choose the adapter, connect, find the car.
 - One search finds both kinds, Classic and BLE, so nobody has to know which ELM327 version
-  they have. Likely adapters come first by name. A device seen both ways is used as Classic.
+  they have. Likely adapters come first by name. A device seen both ways is used as BLE
+  first (from 0.24.0; Classic before). If BLE does not answer like an ELM327, the setup
+  pairs and tries the same adapter's Classic side by itself.
 - An unpaired Classic adapter is paired inside the app. The app offers the PIN 1234, then
   0000. If Android shows its own PIN box, the step says which PIN to type.
 - The car is found by itself: each profile's own identify read (MAXUS 9: 7E3 F194,
@@ -56,10 +59,17 @@ plug in, allow Bluetooth, turn it on, choose the adapter, connect, find the car.
   the car, it is chosen from the list. This runs only in the setup and with **Find my car**
   on Settings, never on every connection.
 - Someone with a saved adapter, or the one paired device that looks like one, never sees
-  the setup by itself. **Settings → Set up the adapter** opens it any time.
-- A red status ends with "tap to fix". A tap, or pressing Read, goes straight to the fix:
-  Android's own question for Bluetooth permission and for Bluetooth off, otherwise the
-  setup at the right step. A reconnect while driving never changes the page.
+  the setup by itself. **Settings → Choose the adapter** opens its list any time (from
+  0.24.0 the only adapter control on Settings; 0.22.0 and 0.23.0 also had the old lists).
+- **Status and Connect (from 0.24.0).** The top bar says one word: LIVE (values are coming,
+  amber when the model or the profile is unsure), DEMO, or DISCONNECTED. The full text is in
+  the tooltip, for screen readers, and on Settings under the adapter name. Beside it: **Stop**
+  while LIVE, **Stop demo** in the demo, **Connect** otherwise. Connect (or a tap on the
+  status) starts reading after Stop, else goes straight to the fix: Android's own question
+  for Bluetooth permission and for Bluetooth off, otherwise the setup at the right step; while
+  it is still connecting or the car is silent, the setup's Connect step with what to check and
+  *Stop connecting*. (0.22.0 and 0.23.0 showed the full text with "tap to fix" and Read/Stop.)
+  A reconnect while driving never changes the page.
 
 **Demo (from 0.23.0).** *No adapter yet? Try the demo* in the setup, or *Try the demo* on
 Settings, fills every page with made-up values: a 10 minute loop of parked, city with
@@ -391,8 +401,9 @@ while an update runs, and an update cannot start during a scan or a clear.
 - No car data is sent. GitHub sees the box's IP address, as with a browser.
 - **Counting (from 0.6.0).** Once a day the app downloads the small file `checkin.txt`
   from the release `app-checkin`. GitHub counts downloads, so the daily increase is
-  about the number of devices in use. No ID, version or car data is sent. The switch
-  is on the Settings page. It counts devices per day. It cannot tell how many
+  about the number of devices in use. No ID, version or car data is sent. From 0.24.0
+  there is no switch (who turned it off before keeps it off), and the Play build never
+  counts: Play has its own statistics. It counts devices per day. It cannot tell how many
   different people use the app in a month. Never upload `checkin.txt` again: the
   count would start from zero.
 - `tools/app_stats.py` prints the numbers. The workflow `app-stats.yml` saves them
@@ -421,9 +432,9 @@ The app is built in two flavors from the same code:
 | | `github` | `play` |
 |---|---|---|
 | Where | APK on GitHub releases | AAB for Google Play (not published yet) |
-| Updates | Checks GitHub and installs, see above | Google Play updates it. Settings says so, and has no update button |
+| Updates | Checks GitHub and installs, see above | Google Play updates it. From 0.23.0 Play tells the app, which offers Update |
 | Install permissions | `REQUEST_INSTALL_PACKAGES`, `UPDATE_PACKAGES_WITHOUT_USER_ACTION` | none |
-| Daily count (`checkin.txt`) | yes | yes |
+| Daily count (`checkin.txt`) | yes | no (from 0.24.0) |
 
 Both have the same package name and are signed with the same key, so either one
 installs over the other. Everything else, including what is read from the car, is

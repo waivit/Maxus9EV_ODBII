@@ -32,6 +32,16 @@ class SetupTest {
         assertFalse(Fix.toSystemPage(1)); assertTrue(Fix.toSystemPage(2))
     }
 
+    @Test fun theStatusIsOneWord() {
+        assertEquals(Chip.LIVE, Fix.link("Reading from the car"))
+        assertEquals(Chip.LIVE, Fix.link("Reading, but the car did not say its model · values may be wrong"))
+        assertEquals(Chip.LIVE, Fix.link("ELM327 connected · no profile for this car yet"))
+        assertEquals(Chip.DEMO, Fix.link(Demo.STATUS))
+        for (t in listOf("ELM327 connected, but the car is silent · switch the car to READY", "Connecting to the ELM327…",
+                "No ELM327 chosen · ${Fix.TAP}", "Stopped · the ELM327 is free for other apps", "Cannot connect · trying again in 5 s"))
+            assertEquals(t, Chip.DISCONNECTED, Fix.link(t))
+    }
+
     @Test fun oneListForBothKinds() {
         val classic = listOf(
             Seen("AA", "Galaxy Buds", false, true, null),
@@ -40,18 +50,26 @@ class SetupTest {
             Seen("CC", "Living room TV", false, false, -40),
         )
         val ble = listOf(
-            Seen("BB", "OBDII", true, false, -55),        // the same device as BLE: Classic wins
-            Seen("DD", "OBDII", true, false, -50),        // a dual adapter's second address
+            Seen("BB", "OBDII", true, false, -55),        // the same device as BLE: BLE wins (0.24.0)
+            Seen("DD", "OBDII", true, false, -50),        // its second BLE address: shown once
             Seen("EE", "IOS-Vlink", true, false, -70),
             Seen("FF", "", true, false, -30),
         )
         val list = Adapters.merge(classic, ble)
         assertEquals(listOf("BB", "EE", "AA", "CC"), list.map { it.address })
-        assertFalse("used as Classic", list.first().ble)
-        assertEquals(-60, list.first().rssi)
+        assertTrue("used as BLE first", list.first().ble)
+        assertEquals("its Classic side is the fallback", "BB", list.first().classic)
+        assertTrue(list.first().paired)
+        assertEquals(-55, list.first().rssi)
+        assertNull("only BLE: nothing to fall back to", list.single { it.address == "EE" }.classic)
+        assertNull("only Classic", list.single { it.address == "AA" }.classic)
         assertTrue(list.single { it.address == "EE" }.ble)
         assertEquals("OBDII · strong signal", Adapters.label(list[0]))
         assertEquals("Galaxy Buds · paired", Adapters.label(list[2]))
+        // A dual adapter with two addresses: one row, BLE, with the Classic address kept.
+        val dual = Adapters.merge(listOf(Seen("C1", "Vgate iCar Pro", false, false, -70)),
+            listOf(Seen("B1", "Vgate iCar Pro", true, false, -60)))
+        assertEquals(1, dual.size); assertEquals("B1", dual[0].address); assertEquals("C1", dual[0].classic)
         assertTrue(listOf("Vgate iCar Pro", "Veepeak", "KONNWEI KW902", "OBDLink MX").all(Adapters::likely))
         assertEquals(listOf("1234", "0000"), Adapters.PINS)
     }

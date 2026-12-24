@@ -3,10 +3,12 @@ package app.maxus9.dash.core
 import java.util.Locale
 
 /**
- * One device found by a search. [ble] = seen only as BLE. [paired] = already bonded
- * (Classic). [rssi] = null when Android gave no signal strength (paired, not seen).
+ * One device found by a search. [ble] = used as BLE. [paired] = already bonded (Classic).
+ * [rssi] = null when Android gave no signal strength (paired, not seen). [classic] = the
+ * Classic address of the same adapter when it was seen both ways: tried if BLE fails.
  */
-class Seen(val address: String, val name: String, val ble: Boolean, val paired: Boolean, val rssi: Int?)
+class Seen(val address: String, val name: String, val ble: Boolean, val paired: Boolean, val rssi: Int?,
+    val classic: String? = null)
 
 /** One list from the Classic and the BLE search, so the user never has to know which kind theirs is. */
 object Adapters {
@@ -16,15 +18,23 @@ object Adapters {
     fun likely(name: String) = name.uppercase(Locale.ROOT).let { n -> HINTS.any { it in n } }
 
     /**
-     * Classic wins when a device shows up both ways (a dual adapter pairs fine). A dual
-     * adapter often has two addresses: then the same name is kept once, as Classic.
-     * Order: likely adapters first, then paired, then the strongest signal.
+     * BLE wins when a device shows up both ways (the owner's choice, 2026-12-24), and keeps
+     * the Classic address as a fallback. A dual adapter often has two addresses: then the
+     * same name counts as the same adapter. Order: likely adapters first, then paired, then
+     * the strongest signal.
      */
     fun merge(classic: List<Seen>, ble: List<Seen>): List<Seen> {
         val out = LinkedHashMap<String, Seen>()
         for (s in classic) out[s.address] = out[s.address]?.let { if (it.rssi == null) s else it } ?: s
-        val names = out.values.map { it.name.uppercase(Locale.ROOT) }.toSet()
-        for (s in ble) if (s.address !in out && s.name.uppercase(Locale.ROOT) !in names) out[s.address] = s
+        for (b in ble) {
+            if (b.name.isBlank()) continue
+            val twin = out[b.address] ?: out.values.firstOrNull { it.name.equals(b.name, ignoreCase = true) }
+            if (twin != null) {
+                if (twin.ble) continue                // the same BLE adapter under a second address
+                out.remove(twin.address)
+                out[b.address] = Seen(b.address, b.name, true, twin.paired, b.rssi ?: twin.rssi, twin.address)
+            } else out[b.address] = b
+        }
         return out.values.filter { it.name.isNotBlank() }
             .sortedWith(compareBy({ !likely(it.name) }, { !it.paired }, { -(it.rssi ?: -200) }))
     }

@@ -51,6 +51,7 @@ import app.maxus9.dash.core.AdRule
 import app.maxus9.dash.core.Adapters
 import app.maxus9.dash.core.CarFind
 import app.maxus9.dash.core.Fix
+import app.maxus9.dash.core.Chip
 import app.maxus9.dash.core.Problem
 import app.maxus9.dash.core.Seen
 import app.maxus9.dash.core.Step
@@ -135,8 +136,11 @@ class MainActivity : Activity() {
     private lateinit var cars: List<CarProfile>
     private lateinit var car: CarProfile       // the chosen one
     private var carLine: TextView? = null
+    private var adapterLine: TextView? = null
+    /** The Stop / Connect button of the top bar, so its word follows the link. */
+    private var linkButton: Button? = null
     private lateinit var session: ObdSession
-    private val finder by lazy { BleFinder(HINTS) { fillBle(); fillSetup() } }
+    private val finder by lazy { BleFinder(HINTS) { fillSetup() } }
     private val classic by lazy { ClassicFinder(applicationContext, ::addLog, ::fillSetup) }
     /** The setup dialog while it is open, with the step it shows. */
     private var setup: Dialog? = null
@@ -147,6 +151,8 @@ class MainActivity : Activity() {
     private var carFind: CarFind? = null
     private var findingCar = false
     private var setupNote = ""
+    /** A dual adapter tried as BLE first: its Classic side, until the link answers. */
+    private var fallback: Seen? = null
     /** The last phase of the link, so a tap on the status knows what to fix. Null after a new start. */
     private var lastPhase: Phase? = null
     /** Sample data instead of a car, or null. Only while the app runs: never saved. */
@@ -160,7 +166,6 @@ class MainActivity : Activity() {
             window.decorView.postDelayed(this, 1000)
         }
     }
-    private var bleList: LinearLayout? = null
     private lateinit var updater: Updater
     private lateinit var status: TextView
     private var updateLine: TextView? = null
@@ -449,7 +454,6 @@ class MainActivity : Activity() {
     override fun onConfigurationChanged(c: Configuration) { super.onConfigurationChanged(c); build() }
 
     override fun onRequestPermissionsResult(code: Int, p: Array<out String>, r: IntArray) {
-        if (code == ASK_FIND) { if (mayFind()) findBle() else finder.refused(); return }
         if (code == ASK_SETUP && !mayAll()) {
             prefs.edit().putInt("refusals", prefs.getInt("refusals", 0) + 1).apply()
         }
@@ -707,7 +711,15 @@ class MainActivity : Activity() {
     /** The link moved on: the setup follows while it waits for it. */
     private fun onSetupPhase(p: Phase) {
         if (setup == null || setupStep != Step.CONNECT) return
-        if (session.ready) { setupStep = Step.CAR; findCar() }
+        if (session.ready) { setupStep = Step.CAR; fallback = null; findCar() }
+        // BLE did not work: the same adapter's Classic side is tried without asking.
+        else if ((p == Phase.NOT_ELM || p == Phase.UNKNOWN_ADAPTER) && fallback?.classic != null) {
+            val f = fallback!!
+            fallback = null
+            setupNote = "Trying the adapter's other connection…"
+            pick(Seen(f.classic!!, f.name, false, f.paired, f.rssi), retry = true)
+            return
+        }
         fillSetup()
     }
 
@@ -725,11 +737,12 @@ class MainActivity : Activity() {
         finder.found.map { Seen(it.address, it.name, true, false, it.rssi) })
 
     @SuppressLint("MissingPermission")
-    private fun pick(s: Seen) {
+    private fun pick(s: Seen, retry: Boolean = false) {
         val bt = adapter ?: return
         classic.stop()
         finder.stop()
-        setupNote = ""
+        if (!retry) setupNote = ""
+        fallback = s.takeIf { it.ble && it.classic != null }
         if (s.ble) { setupStep = Step.CONNECT; choose(s.address, s.name, true); fillSetup(); return }
         setupStep = Step.CONNECT
         classic.pair(bt.getRemoteDevice(s.address)) { d ->
@@ -802,6 +815,7 @@ class MainActivity : Activity() {
             Step.CONNECT -> {
                 title("Connecting")
                 val pairing = classic.pairing
+                if (setupNote.isNotEmpty()) text(setupNote, AMBER)
                 if (pairing != null) {
                     text("Pairing with ${pairing.name ?: "the adapter"}…", Color.WHITE)
                     text("If Android asks for a PIN, type ${classic.pinNow} (or ${Adapters.PINS.last()})", AMBER)
@@ -814,6 +828,7 @@ class MainActivity : Activity() {
                     }
                 }
                 row("Back to the list") { setupStep = Step.FIND; startSearch(); fillSetup() }
+                if (reading && classic.pairing == null) row("Stop connecting") { setReading(false, pressed = true); closeSetup(false) }
             }
             Step.CAR -> {
                 title("Your car")
@@ -853,33 +868,6 @@ class MainActivity : Activity() {
     private val findPermission = if (Build.VERSION.SDK_INT >= 31) Manifest.permission.BLUETOOTH_SCAN else Manifest.permission.ACCESS_FINE_LOCATION
     private fun mayFind() = checkSelfPermission(findPermission) == PackageManager.PERMISSION_GRANTED
 
-    private fun findBle() {
-        val bt = adapter ?: return
-        if (mayFind()) finder.start(bt)
-        else requestPermissions(if (Build.VERSION.SDK_INT >= 31) arrayOf(findPermission)
-            else arrayOf(findPermission, Manifest.permission.ACCESS_COARSE_LOCATION), ASK_FIND)
-    }
-
-    /** Only this part of the page is drawn again while the search runs, so the page does not jump. */
-    private fun fillBle() {
-        val list = bleList ?: return
-        list.removeAllViews()
-        val chosen = if (prefs.getBoolean("deviceBle", false)) prefs.getString("device", null) else null
-        if (chosen != null) {
-            val name = prefs.getString("deviceName", null) ?: "unnamed"
-            list.addView(button("✓ $name") { choose(chosen, name, true) }, LinearLayout.LayoutParams(-2, -2))
-            list.line("Anyone nearby may be able to connect to a BLE adapter · unplug it when you leave the car", AMBER)
-        }
-        list.addView(button(if (finder.looking) "Looking…" else "Find BLE adapters") { findBle() }
-            .apply { isEnabled = !finder.looking && !busy }, LinearLayout.LayoutParams(-2, -2))
-        for (f in finder.found.filter { it.address != chosen }.take(12))
-            list.addView(button("${f.name} · ${BleFinder.strength(f.rssi)} signal") { choose(f.address, f.name, true) },
-                LinearLayout.LayoutParams(-2, -2))
-        if (finder.note.isNotEmpty()) list.line(finder.note, AMBER)
-        if (session.unknownServices.isNotEmpty()) list.line("This BLE device has none of the services the app knows. " +
-            "It has: " + session.unknownServices.joinToString(" "), RED)
-    }
-
     private fun onPhase(p: Phase, seconds: Int) = when (p) {
         Phase.LIVE -> setStatus("Reading from the car", GREEN)
         Phase.CONNECTING -> setStatus("Connecting to the ELM327…", AMBER)
@@ -896,7 +884,7 @@ class MainActivity : Activity() {
         Phase.OTHER_CAR -> setStatus("This is not a ${car.name} · ${Fix.TAP}", RED)
         Phase.UNSURE -> setStatus("Reading, but the car did not say its model · values may be wrong", AMBER)
         Phase.NO_PROFILE -> setStatus("ELM327 connected · no profile for this car yet", AMBER)
-    }.also { if (p == Phase.UNKNOWN_ADAPTER) fillBle() }.also { carLine?.update(carText()) }.also { lastPhase = p; onSetupPhase(p) }
+    }.also { carLine?.update(carText()) }.also { lastPhase = p; onSetupPhase(p) }
 
     private fun onSnapshot(s: Snapshot) {
         snapshot = s
@@ -952,7 +940,7 @@ class MainActivity : Activity() {
     private fun updateText() = when (updater.state) {
         Update.IDLE -> updater.problem
         Update.CHECKING -> "Checking for updates…"
-        Update.CURRENT -> "This is the latest version"
+        Update.CURRENT -> if (updater.selfUpdate) "This is the latest version" else "Up to date on Google Play"
         Update.AVAILABLE -> (if (updater.selfUpdate) "Version ${updater.release?.version} is available" else "A new version is on Google Play") +
             updater.problem.let { if (it.isEmpty()) "" else " · $it" }
         Update.DOWNLOADING -> "Downloading ${updater.percent}%"
@@ -1549,18 +1537,51 @@ class MainActivity : Activity() {
     private fun setStatus(text: String, color: Int) {
         if (text != statusText || color != statusColor) (driveActions ?: driveHeader)?.discardImage()
         statusText = text; statusColor = color
-        val label = when {
-            text == "Reading from the car" -> "LIVE"
-            text == Demo.STATUS && headerFits != null -> "DEMO"
-            headerFits != null && text.startsWith("Stopped ·") -> "Stopped"
-            headerFits != null && text.startsWith("No ELM327 chosen") -> "No ELM327"
-            else -> text
+        // One word on the screen; the full text for screen readers, the tooltip and Settings.
+        status.update("● ${Fix.link(text)}", color)
+        status.post { fitStatus(status) }
+        status.contentDescription = text
+        status.tooltipText = text
+        linkButton?.text = linkLabel()
+        adapterLine?.update(adapterText())
+    }
+
+    /** The status size before it was made smaller to fit. */
+    private var statusSp = 16
+
+    /** Largest size up to [statusSp] at which the word fits the space it has, at least 8 sp. */
+    private fun fitStatus(v: TextView) {
+        val room = v.width - v.paddingLeft - v.paddingRight
+        if (room <= 0) return
+        val paint = android.text.TextPaint(v.paint)
+        var sp = statusSp
+        while (sp > 8) {
+            paint.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp.toFloat(), resources.displayMetrics)
+            if (paint.measureText(v.text.toString()) <= room) break
+            sp--
         }
-        status.update("●  $label", color)
-        if (headerFits != null) {
-            status.contentDescription = text
-            status.tooltipText = text
-        }
+        val px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp.toFloat(), resources.displayMetrics)
+        if (v.textSize != px) v.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp.toFloat())
+    }
+
+    /** The button beside the status: Stop while values come, Connect when they do not. */
+    private fun linkLabel() = when {
+        demo != null -> STOP_DEMO
+        Fix.link(statusText) == Chip.LIVE -> "Stop"
+        else -> CONNECT
+    }
+
+    private fun onLinkButton() = when {
+        demo != null -> stopDemo()
+        Fix.link(statusText) == Chip.LIVE -> setReading(false, pressed = true)
+        else -> connectPressed()
+    }
+
+    /** Connect: start reading, else go to the fix, else show how the link is doing. */
+    private fun connectPressed() {
+        if (!reading) { setReading(true, pressed = true); return }
+        val p = problem()
+        if (p != null) fix(p) else openSetup(Step.CONNECT)
     }
 
     private fun addLog(line: String) {
@@ -1590,8 +1611,9 @@ class MainActivity : Activity() {
         scanStep = null
         updateLine = null
         carLine = null
+        linkButton = null
+        adapterLine = null
         kitLine = null
-        bleList = null
         if (page != Page.INFO) finder.stop()
         // A watch reads only while its own page is on the screen.
         if (!(page == Page.WATCH && session.watch is Watch) && !(page == Page.OBD && session.watch is StdWatch)) endWatch()
@@ -1695,15 +1717,17 @@ class MainActivity : Activity() {
             bar.addView(driveModes(gauges))
         } else bar.addView(heading)
         status = TextView(this).apply {
-            textSize = if (phone() || compactBar) 13f else 16f
+            val sp = if (phone() || compactBar) 13 else 16
+            textSize = sp.toFloat()
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            setPadding(dp(8), 0, dp(10), 0)
-            if (header) {
-                maxLines = 2
-                ellipsize = android.text.TextUtils.TruncateAt.END
-            }
-            // A red status says "tap to fix": a tap goes straight to the fix.
-            setOnClickListener { problem()?.let(::fix) }
+            // Little room in the landscape top bar: less padding there.
+            if (header) setPadding(dp(2), 0, dp(4), 0) else setPadding(dp(8), 0, dp(10), 0)
+            // One word on one line: where the bar is narrow the word gets smaller, never split.
+            isSingleLine = true
+            statusSp = sp
+            addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> fitStatus(v as TextView) }
+            // A tap does what Connect does; while values come it shows the full text.
+            setOnClickListener { if (Fix.link(statusText) == Chip.DISCONNECTED && demo == null) connectPressed() else say(statusText) }
         }
         val actions = if (switchable || header) {
             val group = if (switchable && header) DriveStrip(this).also { driveActions = it } else LinearLayout(this)
@@ -1712,7 +1736,7 @@ class MainActivity : Activity() {
             group
         } else bar
         actions.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
-        actions.addView(if (demo != null) button(STOP_DEMO) { stopDemo() } else button(if (reading) "Stop" else "Read") { setReading(!reading, pressed = true) }.apply { isEnabled = !busy })
+        actions.addView(button(linkLabel()) { onLinkButton() }.also { linkButton = it }.apply { isEnabled = !busy })
         // Reuse the two 4 dp body margins and 4 dp of tab height. Do this in
         // pixels so fractional densities retain the original no-ad body height.
         val barHeight = if (header) dp(46) + 2 * dp(4) + dp(52) - dp(48) else -2
@@ -2716,37 +2740,17 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(-2, -2))
         }
         if (news) { update(col); col.rule() }
-        line("Bluetooth adapters", Color.WHITE, 24f)
-        // The guided way: finds both kinds, pairs inside the app and asks the car its model.
-        col.addView(button(SET_UP) { openSetup() }.apply { isEnabled = !busy },
+        line("Adapter", Color.WHITE, 24f)
+        // Which kind it is never matters to the user: the setup finds both and picks for them.
+        adapterLine = line(adapterText(), MUTED)
+        if (prefs.getBoolean("deviceBle", false) && prefs.contains("device"))
+            line("Anyone nearby may be able to connect to a BLE adapter · unplug it when you leave the car", AMBER)
+        if (session.unknownServices.isNotEmpty()) line("This BLE device has none of the services the app knows. " +
+            "It has: " + session.unknownServices.joinToString(" "), RED)
+        col.addView(button(SET_UP) { openSetup(Step.FIND) }.apply { isEnabled = !busy },
             LinearLayout.LayoutParams(-2, -2))
         col.addView(if (demo != null) button(STOP_DEMO) { stopDemo() } else button(TRY_DEMO) { startDemo() }
             .apply { isEnabled = !busy && !driving && !car.generic }, LinearLayout.LayoutParams(-2, -2))
-        val bt = adapter
-        if (!hasPermission()) {
-            line("The app is not allowed to use Bluetooth yet", RED)
-            col.addView(button("Allow Bluetooth") {
-                requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 1)
-            }, LinearLayout.LayoutParams(-2, -2))
-        } else if (bt != null && bt.isEnabled) {
-            line("Choose the ELM327 from the paired devices (it accepts one connection at a time, so close other OBD apps)", MUTED)
-            val chosen = chosenDevice(bt)?.takeIf { !it.ble }?.device?.address
-            val paired = ObdSession.paired(bt)
-            if (paired.isEmpty()) line("No paired devices · Set up the adapter finds and pairs it", RED)
-            for (d in paired) {
-                val mark = if (d.address == chosen) "✓ " else ""
-                col.addView(button(mark + (d.name ?: "unnamed")) {
-                    choose(d.address, d.name ?: "unnamed", false)
-                }, LinearLayout.LayoutParams(-2, -2))
-            }
-            if (packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)) {
-                col.rule()
-                line("BLE adapters", Color.WHITE, 24f)
-                line("For adapters that cannot be paired above. If yours can do both, pair it above", MUTED)
-                bleList = column().also { col.addView(it) }
-                fillBle()
-            }
-        }
         col.rule()
         line("Car", Color.WHITE, 24f)
         for (c in cars.filter { !it.generic || developer || it === car }) col.addView(button((if (c === car) "✓ " else "") + c.name + (if (c.generic) "no profile yet" else c.also).let { if (it.isEmpty()) "" else " · $it" }) {
@@ -2763,19 +2767,13 @@ class MainActivity : Activity() {
             col.addView(button("Turn off") { setDeveloper(false) }.apply { isEnabled = !busy && !driving }, LinearLayout.LayoutParams(-2, -2))
         }
         if (!roomy()) log.rule()
-        log.line("App ${packageManager.getPackageInfo(packageName, 0).versionName} · read-only, except for clearing codes you confirm yourself").apply {
+        log.line("EVLiveCheck ${packageManager.getPackageInfo(packageName, 0).versionName} · read-only, except for clearing codes you confirm yourself").apply {
             minHeight = dp(48); gravity = Gravity.CENTER_VERTICAL
             setOnClickListener { tapVersion() }
         }
 
         if (!news) update(log)
 
-        log.addView(CheckBox(this).apply {
-            text = "Count this device once a day · anonymous: no ID and no car data is sent"
-            textSize = 16f; setTextColor(MUTED); minHeight = dp(48)
-            isChecked = checkIn.enabled
-            setOnCheckedChangeListener { _, on -> checkIn.enabled = on; if (on) checkIn.runIfDue() }
-        }, LinearLayout.LayoutParams(-2, -2))
         // Only where the consent rules apply (EEA/UK): change the ads choice made at the start.
         if (privacyNeeded) log.addView(button("Privacy choices") {
             UserMessagingPlatform.showPrivacyOptionsForm(this) {}
@@ -2792,17 +2790,28 @@ class MainActivity : Activity() {
             Sale.Loading -> Unit
         }
 
-        val m = resources.displayMetrics
-        val c = resources.configuration
-        log.line("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}")
-        log.line("Screen ${m.widthPixels}×${m.heightPixels} px · ${c.screenWidthDp}×${c.screenHeightDp} dp")
         if (developer) {
+            // Only what the developer needs to tell devices apart.
+            val m = resources.displayMetrics
+            val c = resources.configuration
+            log.line("Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}")
+            log.line("Screen ${m.widthPixels}×${m.heightPixels} px · ${c.screenWidthDp}×${c.screenHeightDp} dp")
             log.rule()
             log.line("Latest commands  ·  newest first", Color.WHITE, 20f)
             logView = log.line(logLines.reversed().joinToString("\n"), BLUE, 14f).apply { typeface = Typeface.MONOSPACE }
         }
         val body = split(col, log).apply { gravity = Gravity.TOP }
         return ScrollView(this).apply { addView(body) }
+    }
+
+    /** The chosen adapter and its link, without saying which kind it is. */
+    @SuppressLint("MissingPermission")
+    private fun adapterText(): String {
+        val bt = adapter
+        val name = prefs.getString("deviceName", null)
+            ?: bt?.takeIf { hasPermission() }?.let { chosenDevice(it)?.device?.name }
+        if (name == null) return "No adapter chosen"
+        return if (demo != null) "$name · not used during the demo" else "$name · $statusText"
     }
 
     /** "Find my car" on Settings: the same question as in the setup, answered in a short message. */
@@ -2892,12 +2901,12 @@ class MainActivity : Activity() {
         val DRIVE_READINGS = arrayOf(Pid.CURRENT, Pid.PACK_V, Pid.MOTOR_RPM, Pid.SPEED,
             Pid.SOC, Pid.DCDC_W, Pid.TEMP_LO, Pid.TEMP_HI, Pid.MOTOR_TEMP, Pid.REGEN)
         const val FIRST_CAR = "maxus9"
-        const val ASK_FIND = 2
         const val ASK_SETUP = 3
         const val ASK_BLUETOOTH = 4
-        const val SET_UP = "Set up the adapter"
+        const val SET_UP = "Choose the adapter"
         const val TRY_DEMO = "Try the demo"
         const val STOP_DEMO = "Stop demo"
+        const val CONNECT = "Connect"
         const val NO_ADAPTER_DEMO = "No adapter yet? Try the demo"
         /** Setup buttons drawn like the main action of a page. */
         val PRIMARY = setOf(SET_UP, "Next", "Allow", "Open the app's settings", "Turn on Bluetooth", "Done")

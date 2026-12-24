@@ -28,8 +28,8 @@ Buying Remove ads is optional. Google Play processes the one-time payment. EVLiv
 
 ## Daily count and updates
 
-- **Daily count.** The app downloads a small file from GitHub over HTTPS once a day to count active devices. The request includes no vehicle data, app version or device ID. You can turn this off in the app settings.
-- **Updates.** The GitHub edition checks GitHub for releases and downloads the update you select. Google Play manages updates for the Play edition.
+- **Daily count (GitHub edition only).** The GitHub edition downloads a small file from GitHub over HTTPS once a day to count active devices. The request includes no vehicle data, app version or device ID. The Google Play edition never does this.
+- **Updates.** The GitHub edition checks GitHub for releases and downloads the update you select. The Google Play edition asks the Google Play app on your device whether a newer version exists; Google Play downloads and installs it.
 
 GitHub receives your IP address when your device connects to it. See the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 

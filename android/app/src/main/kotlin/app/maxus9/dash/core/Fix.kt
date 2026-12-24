@@ -6,6 +6,9 @@ enum class Problem { NOT_ALLOWED, BLUETOOTH_OFF, NO_ADAPTER, BAD_ADAPTER, OTHER_
 /** The steps of the setup, in order. [DONE] closes it. */
 enum class Step { PLUG, ALLOW, BLUETOOTH, FIND, CONNECT, CAR, DONE }
 
+/** What the status chip says: one word. The full text stays for Settings and screen readers. */
+enum class Chip { LIVE, DEMO, DISCONNECTED }
+
 /** Where each problem is fixed, and when the app may take the user there. No Android in here. */
 object Fix {
     /** The setup step that fixes [p]. */
@@ -41,6 +44,14 @@ object Fix {
     /** After this many refusals Android stops asking, so the app opens its system page instead. */
     fun toSystemPage(refusals: Int) = refusals >= 2
 
-    /** Words a status ends with when a tap fixes it. */
-    const val TAP = "tap to fix"
+    /** One word for a full status text: values are coming, the demo, or anything else. */
+    fun link(text: String) = when {
+        text == Demo.STATUS -> Chip.DEMO
+        text == "Reading from the car" || text.startsWith("Reading, but") ||
+            text.startsWith("ELM327 connected · no profile") -> Chip.LIVE
+        else -> Chip.DISCONNECTED
+    }
+
+    /** Words a status ends with when Connect (or a tap on the status) fixes it. */
+    const val TAP = "press Connect"
 }

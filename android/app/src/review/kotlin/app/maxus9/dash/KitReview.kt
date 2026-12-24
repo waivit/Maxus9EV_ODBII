@@ -72,7 +72,7 @@ class KitReview {
         call("onSnapshot", Snapshot::class.java to Snapshot(stopped, emptyMap(), { now + 80_000 }))
         assertTrue("Speed, --" in spoken(root()).joinToString())
         view("Scan").performClick(); assertTrue(has("Vehicle control"))
-        view("Settings").performClick(); repeat(5) { view("App ").performClick() }; save("5-link", h * 2)
+        view("Settings").performClick(); repeat(5) { view("EVLiveCheck ").performClick() }; save("5-link", h * 2)
         view("Open the tools").performClick()
         assertTrue(has("Quick check")); assertFalse("parked is not ticked", view("Explore").isEnabled)
         field("kitText").set(a, "dash 63 %, 12 345 km, A/C on")

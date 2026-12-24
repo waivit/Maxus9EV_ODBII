@@ -64,14 +64,17 @@ class LinkReview {
 
         assertFalse("the adapter of 0.9.0 stays, as Classic", chosen()!!.ble)
         press("Settings")
-        assertTrue(has("✓ OBDII")); assertFalse(has("Anyone nearby"))
+        // One Adapter section from 0.24.0: the name and the link, not the kind, and one button.
+        assertTrue(has("OBDII ·")); assertFalse(has("Anyone nearby")); assertTrue(has("Choose the adapter"))
+        for (gone in listOf("BLE adapters", "Find BLE adapters", "Count this device", "Screen ")) assertFalse(gone, has(gone))
         save("1-classic")
 
         // Developer mode: hidden, five taps on the version open it, the choice stays.
         val hidden = listOf("Other car", "Latest commands", "Open the tools")
         for (h in hidden) assertFalse(h, has(h))
-        repeat(4) { press("App ") }; assertFalse(has("Open the tools"))
-        press("App "); for (h in hidden) assertTrue(h, has(h)); assertTrue(prefs.getBoolean("developer", false))
+        repeat(4) { press("EVLiveCheck ") }; assertFalse(has("Open the tools"))
+        press("EVLiveCheck "); for (h in hidden) assertTrue(h, has(h)); assertTrue(prefs.getBoolean("developer", false))
+        assertTrue("device lines only for the developer", has("Screen "))
         save("4-developer")
         press("Turn off"); for (h in hidden) assertFalse(h, has(h)); assertFalse(prefs.getBoolean("developer", true))
 
@@ -84,24 +87,17 @@ class LinkReview {
         updater.javaClass.getDeclaredField("state").apply { isAccessible = true }.set(updater, Update.IDLE)
         a.javaClass.getDeclaredMethod("build").apply { isAccessible = true }.invoke(a)
 
-        val finder = field("finder\$delegate").get(a).let { (it as Lazy<*>).value as BleFinder }
-        press("Find BLE adapters"); assertTrue(finder.looking)
-        val seen = BleFinder::class.java.getDeclaredField("seen").apply { isAccessible = true }.get(finder) as MutableMap<String, BleFinder.Found>
-        for ((i, f) in listOf("Earbuds" to -40, "vLinker MC-IOS" to -55, "TV" to -90).withIndex())
-            seen["AA:BB:CC:00:00:0$i"] = BleFinder.Found("AA:BB:CC:00:00:0$i", f.first, f.second)
-        assertEquals("likely adapters first", "vLinker MC-IOS", finder.found.first().name)
-        a.javaClass.getDeclaredMethod("fillBle").apply { isAccessible = true }.invoke(a)
-        assertFalse("seeing one is not choosing it", chosen()!!.ble)
-        save("2-found")
-
-        press("vLinker"); press("Settings")
+        // A BLE adapter, as the setup's list chooses it: the warning comes with it.
+        val choose = a.javaClass.getDeclaredMethod("choose", String::class.java, String::class.java, Boolean::class.javaPrimitiveType)
+            .apply { isAccessible = true }
+        choose.invoke(a, "AA:BB:CC:00:00:01", "vLinker MC-IOS", true)
         field("session").get(a).let { (it as ObdSession).stop() }
-        assertFalse("the search ends", finder.looking)
+        press("Settings")
         assertTrue(chosen()!!.ble); assertEquals("AA:BB:CC:00:00:01", chosen()!!.device.address)
-        assertTrue(has("✓ vLinker MC-IOS")); assertTrue(has("Anyone nearby")); assertFalse(has("✓ OBDII"))
+        assertTrue(has("vLinker MC-IOS ·")); assertTrue(has("Anyone nearby")); assertFalse(has("OBDII ·"))
         save("3-ble")
 
-        press("OBDII"); field("session").get(a).let { (it as ObdSession).stop() }
+        choose.invoke(a, "00:1D:A5:00:00:01", "OBDII", false); field("session").get(a).let { (it as ObdSession).stop() }
         assertFalse(chosen()!!.ble); assertEquals("00:1D:A5:00:00:01", chosen()!!.device.address)
         controller.destroy()
     }

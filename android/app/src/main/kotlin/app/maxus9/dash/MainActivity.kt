@@ -609,6 +609,10 @@ class MainActivity : Activity() {
     private fun connect(rejoin: Boolean = false) {
         val bt0 = adapter
         val device = if (bt0 != null && hasPermission() && bt0.isEnabled) chosenDevice(bt0) else null
+        // The screen stays on while reading and sleeps as usual after Stop. Set first, so coming
+        // back to a recording that goes on in the background keeps it on too.
+        val keepOn = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        if (reading) window.addFlags(keepOn) else window.clearFlags(keepOn)
         // Coming back while the link records in the background: keep it, only show it again.
         if (rejoin && reading && demo == null && device != null && LinkHub.reads(car, device.device.address)) {
             lastPhase = null
@@ -620,9 +624,6 @@ class MainActivity : Activity() {
         showValues()
         abandonScan()
         lastPhase = null
-        // Let the screen sleep as usual while nothing is being read.
-        val keepOn = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-        if (reading) window.addFlags(keepOn) else window.clearFlags(keepOn)
         // Nothing is sent to any adapter while the demo runs.
         if (demo != null) { LinkHub.stopRecording(); setStatus(Demo.STATUS, AMBER); return }
         if (!reading) { LinkHub.stopRecording(); setStatus(Fix.STOPPED, MUTED); return }

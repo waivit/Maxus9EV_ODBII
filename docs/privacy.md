@@ -1,10 +1,10 @@
 # EVLiveCheck privacy policy
 
-Meritrise last updated this policy on 23 December 2026. It covers EVLiveCheck (`app.maxus9.dash`) distributed through Google Play and GitHub.
+Meritrise last updated this policy on 25 December 2026. It covers EVLiveCheck (`app.maxus9.dash`) distributed through Google Play and GitHub.
 
 ## Vehicle data and Bluetooth
 
-EVLiveCheck reads vehicle data through a Bluetooth OBD-II adapter. Live readings, trouble codes, trips and field recordings stay on your device unless you choose to share a file. You choose the recipient or app in the Android share menu. EVLiveCheck does not upload vehicle data to Meritrise or send it to the advertising SDK.
+EVLiveCheck reads vehicle data through a Bluetooth OBD-II adapter. Live readings, trouble codes, trips, the energy history and field recordings stay on your device unless you choose to share or export a file. From version 0.25.0 the app can keep recording a trip while the screen is off; it shows a notification while it does, and the history it keeps (energy, distance and, when the app was on screen, charge, battery temperature and health per trip) is stored only in the app's private storage and is not backed up to the cloud. Export CSV writes a copy to your Downloads folder only when you press it. You choose the recipient or app in the Android share menu. EVLiveCheck does not upload vehicle data to Meritrise or send it to the advertising SDK.
 
 On Android 11 and earlier, Android requires location permission to scan for Bluetooth adapters. EVLiveCheck uses that permission to find adapters. It does not read GPS coordinates. The advertising SDK can estimate your approximate location from your IP address.
 
@@ -31,7 +31,7 @@ Buying Remove ads is optional. Google Play processes the one-time payment. EVLiv
 - **Daily count (GitHub edition only).** The GitHub edition downloads a small file from GitHub over HTTPS once a day to count active devices. The request includes no vehicle data, app version or device ID. The Google Play edition never does this.
 - **Updates.** The GitHub edition checks GitHub for releases and downloads the update you select. The Google Play edition asks the Google Play app on your device whether a newer version exists; Google Play downloads and installs it.
 
-GitHub receives your IP address when your device connects to it. See the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+GitHub receives your IP address when your device connects to it (GitHub edition only). See the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 
 ## Retention and deletion
 

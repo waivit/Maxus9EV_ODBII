@@ -6,8 +6,19 @@ enum class Problem { NOT_ALLOWED, BLUETOOTH_OFF, NO_ADAPTER, BAD_ADAPTER, OTHER_
 /** The steps of the setup, in order. [DONE] closes it. */
 enum class Step { PLUG, ALLOW, BLUETOOTH, FIND, CONNECT, CAR, DONE }
 
-/** What the status chip says: one word. The full text stays for Settings and screen readers. */
-enum class Chip { LIVE, DEMO, DISCONNECTED }
+/** Connection actions shared by the status icon and the adjacent button. */
+enum class Chip { LIVE, DEMO, DISCONNECTED, CONNECTING }
+
+/** The seven visual states keep the existing four button and tap behaviours. */
+enum class Dial(val chip: Chip) {
+    LIVE(Chip.LIVE),
+    UNCERTAIN(Chip.LIVE),
+    CONNECTING(Chip.CONNECTING),
+    STOPPED(Chip.DISCONNECTED),
+    CAR_SILENT(Chip.DISCONNECTED),
+    ERROR(Chip.DISCONNECTED),
+    DEMO(Chip.DEMO)
+}
 
 /** Where each problem is fixed, and when the app may take the user there. No Android in here. */
 object Fix {
@@ -44,13 +55,26 @@ object Fix {
     /** After this many refusals Android stops asking, so the app opens its system page instead. */
     fun toSystemPage(refusals: Int) = refusals >= 2
 
-    /** One word for a full status text: values are coming, the demo, or anything else. */
-    fun link(text: String) = when {
-        text == Demo.STATUS -> Chip.DEMO
-        text == "Reading from the car" || text.startsWith("Reading, but") ||
-            text.startsWith("ELM327 connected · no profile") -> Chip.LIVE
-        else -> Chip.DISCONNECTED
+    // Share the exact messages with the UI so changes to the wording keep the same dial.
+    const val LIVE = "Reading from the car"
+    const val UNSURE = "Reading, but the car did not say its model · values may be wrong"
+    const val NO_PROFILE = "ELM327 connected · no profile for this car yet"
+    const val CONNECTING = "Connecting to the ELM327…"
+    const val STOPPED = "Stopped · the ELM327 is free for other apps"
+    const val CAR_SILENT = "ELM327 connected, but the car is silent · switch the car to READY"
+
+    /** All failures, including both retry messages and their changing countdowns, share one dial. */
+    fun dial(text: String): Dial = when (text) {
+        LIVE -> Dial.LIVE
+        UNSURE, NO_PROFILE -> Dial.UNCERTAIN
+        CONNECTING -> Dial.CONNECTING
+        STOPPED -> Dial.STOPPED
+        CAR_SILENT -> Dial.CAR_SILENT
+        Demo.STATUS -> Dial.DEMO
+        else -> Dial.ERROR
     }
+
+    fun link(text: String) = dial(text).chip
 
     /** Words a status ends with when Connect (or a tap on the status) fixes it. */
     const val TAP = "press Connect"

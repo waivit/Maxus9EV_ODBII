@@ -37,9 +37,33 @@ class SetupTest {
         assertEquals(Chip.LIVE, Fix.link("Reading, but the car did not say its model · values may be wrong"))
         assertEquals(Chip.LIVE, Fix.link("ELM327 connected · no profile for this car yet"))
         assertEquals(Chip.DEMO, Fix.link(Demo.STATUS))
-        for (t in listOf("ELM327 connected, but the car is silent · switch the car to READY", "Connecting to the ELM327…",
+        // 0.25.0 (owner): connecting has its own state; the wait between tries does not.
+        assertEquals(Chip.CONNECTING, Fix.link("Connecting to the ELM327…"))
+        for (t in listOf("ELM327 connected, but the car is silent · switch the car to READY",
                 "No ELM327 chosen · ${Fix.TAP}", "Stopped · the ELM327 is free for other apps", "Cannot connect · trying again in 5 s"))
             assertEquals(t, Chip.DISCONNECTED, Fix.link(t))
+    }
+
+    @Test fun theDialShowsSevenStates() {
+        // 0.25.0 (owner chose the dial): one picture per situation, the actions stay as before.
+        assertEquals(Dial.LIVE, Fix.dial("Reading from the car"))
+        assertEquals(Dial.UNCERTAIN, Fix.dial("Reading, but the car did not say its model · values may be wrong"))
+        assertEquals(Dial.UNCERTAIN, Fix.dial("ELM327 connected · no profile for this car yet"))
+        assertEquals(Dial.CONNECTING, Fix.dial("Connecting to the ELM327…"))
+        assertEquals(Dial.STOPPED, Fix.dial("Stopped · the ELM327 is free for other apps"))
+        assertEquals(Dial.CAR_SILENT, Fix.dial("ELM327 connected, but the car is silent · switch the car to READY"))
+        assertEquals(Dial.DEMO, Fix.dial(Demo.STATUS))
+        for (t in listOf("Cannot connect · trying again in 5 s", "Cannot connect · trying again in 12 s",
+                "Adapter not found, but one with its name is near · ${Fix.TAP}", "Bluetooth is off · ${Fix.TAP}",
+                "Bluetooth is not allowed yet · ${Fix.TAP}", "No ELM327 chosen · ${Fix.TAP}",
+                "This device has no Bluetooth the app can use", "The app does not know this BLE adapter · ${Fix.TAP}",
+                "This BLE device does not answer like an ELM327 · ${Fix.TAP}", "This is not a MAXUS 9 · ${Fix.TAP}"))
+            assertEquals(t, Dial.ERROR, Fix.dial(t))
+        // Uncertain readings still read (Stop); a silent car and a stop are reconnected by a tap.
+        assertEquals(Chip.LIVE, Dial.UNCERTAIN.chip)
+        for (d in listOf(Dial.STOPPED, Dial.CAR_SILENT, Dial.ERROR)) assertEquals(d.name, Chip.DISCONNECTED, d.chip)
+        assertEquals(Chip.CONNECTING, Dial.CONNECTING.chip)
+        assertEquals(Chip.DEMO, Dial.DEMO.chip)
     }
 
     @Test fun oneListForBothKinds() {

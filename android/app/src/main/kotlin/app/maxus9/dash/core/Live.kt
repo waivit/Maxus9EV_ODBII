@@ -146,10 +146,24 @@ class LiveReader(
     }
 
     /** Time from the start of this round to the next one. */
-    fun nextRoundMs(board: Board) = roundMs(board, turning)
+    fun nextRoundMs(board: Board) = if (recordOnly) RECORD_MS else roundMs(board, turning)
+
+    /**
+     * While no screen shows values, only what the energy history needs is read (the owner's
+     * rule, 0.25.0): current, pack voltage and one motion source; the odometer only while the
+     * distance per motor turn is still being learned. Set by the recording service.
+     */
+    @Volatile var recordOnly = false
+    /** Turns per km not known yet: the odometer is still needed in [recordOnly]. */
+    @Volatile var learning = true
+
+    /** The values [recordOnly] reads, in this order. Road speed replaces motor turns where the car has it. */
+    val recordSet: List<Pid> = listOf(Pid.CURRENT, Pid.PACK_V, if (car.has(Pid.SPEED)) Pid.SPEED else Pid.MOTOR_RPM)
+        .filter { car.has(it) }
 
     /** Returns how many values were read. 0 = the car answers nothing. */
     fun cycle(board: Board = Board.MAIN): Int {
+        if (recordOnly) return recordCycle()
         if (board == Board.TEST) return testCycle()
         // Times count from the start of a round, so the time it takes does not add up.
         val start = clock()
@@ -179,6 +193,22 @@ class LiveReader(
                 if (read) ok++
                 asked[i] = if (read) start else start - MODULE_MS + RETRY_MS
             }
+        return ok
+    }
+
+    /** One round of [recordOnly]: the ECU the adapter is set to first, nothing else asked. */
+    private fun recordCycle(): Int {
+        val start = clock()
+        val odometer = learning && !car.has(Pid.SPEED) && car.has(Pid.ODOMETER) && due(Pid.ODOMETER, ODOMETER.every, start)
+        val ecus = recordSet.map(::ecuOf).distinct().sortedBy { if (it == ecu) 0 else 1 }
+        var ok = 0
+        for (e in ecus) ok += recordSet.filter { ecuOf(it) == e }.count(::read)
+        if (ok == 0) return 0                       // a sleeping car is not asked for the rest
+        if (odometer) {
+            val read = read(Pid.ODOMETER)
+            if (read) ok++
+            asked[Pid.ODOMETER] = if (read) start else start - ODOMETER.every + minOf(ODOMETER.every, RETRY_MS)
+        }
         return ok
     }
 
@@ -233,6 +263,8 @@ class LiveReader(
         private const val STILL_RPM = 5.0           // a parked motor was seen at -1
         private const val STILL_KMH = 0.5
         private const val PARKED_MS = 5_000L
+        /** One round of the history-only reads. */
+        const val RECORD_MS = 2_000L
 
         /**
          * Time from the start of one round to the next. The overview is for a parked car,

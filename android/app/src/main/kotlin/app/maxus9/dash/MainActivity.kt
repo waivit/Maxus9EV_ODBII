@@ -10,6 +10,9 @@ import app.maxus9.dash.Palette.GREEN
 import app.maxus9.dash.Palette.PICKED
 import app.maxus9.dash.Palette.LINE
 import app.maxus9.dash.Palette.AMBER
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
@@ -40,9 +43,13 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
+import android.view.animation.LinearInterpolator
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -52,6 +59,7 @@ import app.maxus9.dash.core.Adapters
 import app.maxus9.dash.core.CarFind
 import app.maxus9.dash.core.Fix
 import app.maxus9.dash.core.Chip
+import app.maxus9.dash.core.Dial
 import app.maxus9.dash.core.Problem
 import app.maxus9.dash.core.Seen
 import app.maxus9.dash.core.Step
@@ -92,6 +100,7 @@ import app.maxus9.dash.core.StdCheck
 import app.maxus9.dash.core.StdEcu
 import app.maxus9.dash.core.StdWatch
 import app.maxus9.dash.core.Trip
+import app.maxus9.dash.core.TripRecord
 import app.maxus9.dash.core.TurnsPerKm
 import app.maxus9.dash.core.Uds
 import app.maxus9.dash.core.Verdict
@@ -104,6 +113,10 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -137,6 +150,7 @@ class MainActivity : Activity() {
     private lateinit var car: CarProfile       // the chosen one
     private var carLine: TextView? = null
     private var adapterLine: TextView? = null
+    private var adapterHint = ""
     /** The Stop / Connect button of the top bar, so its word follows the link. */
     private var linkButton: Button? = null
     private lateinit var session: ObdSession
@@ -167,7 +181,8 @@ class MainActivity : Activity() {
         }
     }
     private lateinit var updater: Updater
-    private lateinit var status: TextView
+    private lateinit var status: StatusButton
+    private var headerStarted = false
     private var updateLine: TextView? = null
     private var updateShown = Update.IDLE
     private val tiles = LinkedHashMap<String, Tile>()
@@ -176,6 +191,10 @@ class MainActivity : Activity() {
     private val trips by lazy { TripStore(filesDir) { line -> addLog(line) } }
     private var tripSaved = 0                  // full minutes in the last saved copy
     private var barMinutes = 5                 // one of [Trip.STEPS]
+    /** The Energy page shows the saved history instead of the trip now. */
+    private var historyShown = false
+    private val historyPlaces = mutableMapOf<String, HistoryPlace>()
+    private var historyPane: HistoryPane? = null
     /** Off = the trip goes on when the app is opened again, until the user resets it. */
     private var autoReset = true
     private var flow: EnergyFlow? = null
@@ -296,6 +315,10 @@ class MainActivity : Activity() {
     private val ticker = object : Runnable {
         override fun run() {
             if (session.board != Board.DRIVE || driveValidity != driveValidity(snapshot)) showValues()
+            // Pick up changes to the system animation scale while the app stays open.
+            status.syncMotion()
+            // A recent reply can expire without a phase change. Only refresh a visible Settings line.
+            adapterLine?.let { if (adapterHint != recordingHint()) it.update(adapterText()) }
             showWatch()
             updateAds()
             offerUpdate()
@@ -313,19 +336,20 @@ class MainActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        LinkHub.init(this)                           // the link may already run: it outlives the screen
         reading = prefs.getBoolean("reading", true)
         cars = assets.list("cars").orEmpty().sorted()
             .map { CarProfile.parse(assets.open("cars/$it").reader().use { r -> r.readText() }) }
         car = cars.firstOrNull { it.id == prefs.getString("car", FIRST_CAR) } ?: cars.first { it.id == FIRST_CAR }
         board = prefs.getInt("board", 0).coerceIn(BOARDS.indices)
         barMinutes = prefs.getInt("barMinutes", 5).takeIf { it in Trip.STEPS } ?: 5
+        historyShown = prefs.getBoolean("historyShown", false)
         autoReset = prefs.getBoolean("autoReset", true)
         developer = prefs.getBoolean("developer", false)
         // A state means that Android made this screen again, not that the user opened the app.
         newTrip(keep = !autoReset || state != null)
-        session = ObdSession(applicationContext, ::onPhase, ::onSnapshot, ::onScanStep, ::onScanDone, ::onClearDone, ::onFreezeDone) { line ->
-            runOnUiThread { addLog(line) }
-        }
+        session = LinkHub.session
+        LinkHub.screen = screenLink
         updater = Updater(applicationContext, ::addLog, ::onUpdate)
         recorder = Recorder(applicationContext, ::addLog)
         files = FieldFiles(applicationContext) { line -> runOnUiThread { addLog(line) } }
@@ -378,6 +402,25 @@ class MainActivity : Activity() {
 
     /** The distance is learned per car. The first car keeps the names used before there were several. */
     private fun newTrip(keep: Boolean) {
+        // Recording went on while the app was closed: carry on with that trip.
+        val going = LinkHub.trip
+        val same = LinkHub.recording && LinkHub.car?.id == car.id && going != null && LinkHub.scale != null
+        LinkHub.useCar(car)
+        if (same && going != null) {
+            trip = going; scale = LinkHub.scale!!; tripSaved = LinkHub.tripSaved
+            return
+        }
+        newTripFresh(keep)
+        shareTrip()
+    }
+
+    /** The recording service keeps adding to this trip while no screen is shown. */
+    private fun shareTrip() {
+        if (demo != null) return                     // the demo's trip and scale stay on the screen
+        LinkHub.trip = trip; LinkHub.scale = scale; LinkHub.tripSaved = tripSaved
+    }
+
+    private fun newTripFresh(keep: Boolean) {
         val old = if (keep) trips.load(car.id) else null
         if (car.has(Pid.SPEED)) { scale = Trip.metres(); trip = Trip.restore(old, scale, true); tripSaved = trip.fullMinutes; return }
         val of = if (car.id == FIRST_CAR) "" else "." + car.id
@@ -423,26 +466,68 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         registerReceiver(btState, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
-        connect()
+        LinkHub.visible = true
+        // The trip went on in the background: take it back before anything is added.
+        if (LinkHub.recording && LinkHub.car?.id == car.id) LinkHub.trip?.let { trip = it; tripSaved = LinkHub.tripSaved }
+        connect(rejoin = true)
+        headerStarted = true
+        status.syncMotion()
         window.decorView.postDelayed(ticker, 1000)
         if (demo != null) window.decorView.post(demoTick)
         updater.checkIfDue()
         checkIn.runIfDue()
     }
 
-    override fun onResume() { super.onResume(); updater.onResume(); adSlot.resume() }
+    private var resumed = false
 
-    override fun onPause() { adSlot.pause(); super.onPause() }
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        historyPane?.let { if (it.dirty) it.refresh() }
+        askRecordingNotifications()
+        updater.onResume()
+        adSlot.resume()
+    }
 
-    override fun onDestroy() { updater.close(); adSlot.destroy(); billing.close(); super.onDestroy() }
+    override fun onPause() { resumed = false; adSlot.pause(); super.onPause() }
+
+    override fun onDestroy() {
+        if (LinkHub.screen === screenLink) LinkHub.screen = null
+        updater.close(); adSlot.destroy(); billing.close(); super.onDestroy()
+    }
+
+    /** What the shared link reports, passed to this screen. */
+    private val screenLink = object : LinkHub.Screen {
+        override fun onPhase(p: Phase, seconds: Int) = this@MainActivity.onPhase(p, seconds)
+        override fun onSnapshot(s: Snapshot) = this@MainActivity.onSnapshot(s)
+        override fun onScanStep(step: String) = this@MainActivity.onScanStep(step)
+        override fun onScanDone(scan: DtcScan?) = this@MainActivity.onScanDone(scan)
+        override fun onClearDone(report: ClearReport?) = this@MainActivity.onClearDone(report)
+        override fun onFreezeDone(replies: List<FreezeReply>?) = this@MainActivity.onFreezeDone(replies)
+        override fun onLog(line: String) = addLog(line)
+        override fun onRecordingStopped() { reading = false; connect(); build() }
+        override fun onHistoryChanged() {
+            // The tab preference can remain set while a different page or the demo is visible.
+            val pane = historyPane ?: return
+            if (resumed) pane.refresh() else pane.dirty = true
+        }
+    }
 
     override fun onStop() {
+        headerStarted = false
+        status.syncMotion()
         window.decorView.removeCallbacks(ticker)
         window.decorView.removeCallbacks(demoTick)
         cancelLogRefresh()
         finder.stop()
-        session.stop()
         saveTrip()
+        if (LinkHub.recording && demo == null) {
+            // Recording goes on: only what the energy history needs is read from now on.
+            endDrive()
+            endWatch()
+            shareTrip()
+            LinkHub.visible = false
+        } else session.stop()
         unregisterReceiver(btState)
         stopRecording()
         abandonScan()
@@ -454,6 +539,8 @@ class MainActivity : Activity() {
     override fun onConfigurationChanged(c: Configuration) { super.onConfigurationChanged(c); build() }
 
     override fun onRequestPermissionsResult(code: Int, p: Array<out String>, r: IntArray) {
+        // Notification permission has no effect on the adapter or the Bluetooth setup.
+        if (code == ASK_NOTIFICATIONS) return
         if (code == ASK_SETUP && !mayAll()) {
             prefs.edit().putInt("refusals", prefs.getInt("refusals", 0) + 1).apply()
         }
@@ -516,7 +603,15 @@ class MainActivity : Activity() {
 
     // ---------------------------- connection ----------------------------
 
-    private fun connect() {
+    private fun connect(rejoin: Boolean = false) {
+        val bt0 = adapter
+        val device = if (bt0 != null && hasPermission() && bt0.isEnabled) chosenDevice(bt0) else null
+        // Coming back while the link records in the background: keep it, only show it again.
+        if (rejoin && reading && demo == null && device != null && LinkHub.reads(car, device.device.address)) {
+            lastPhase = null
+            LinkHub.phase?.let { onPhase(it, LinkHub.phaseSeconds) }
+            return
+        }
         session.stop()
         snapshot = null
         showValues()
@@ -526,16 +621,19 @@ class MainActivity : Activity() {
         val keepOn = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         if (reading) window.addFlags(keepOn) else window.clearFlags(keepOn)
         // Nothing is sent to any adapter while the demo runs.
-        if (demo != null) { setStatus(Demo.STATUS, AMBER); return }
-        if (!reading) { setStatus("Stopped · the ELM327 is free for other apps", MUTED); return }
+        if (demo != null) { LinkHub.stopRecording(); setStatus(Demo.STATUS, AMBER); return }
+        if (!reading) { LinkHub.stopRecording(); setStatus(Fix.STOPPED, MUTED); return }
         val bt = adapter
         when {
             bt == null -> setStatus("This device has no Bluetooth the app can use", RED)
             !hasPermission() -> setStatus("Bluetooth is not allowed yet · ${Fix.TAP}", RED)
             !bt.isEnabled -> setStatus("Bluetooth is off · ${Fix.TAP}", RED)
-            else -> chosenDevice(bt)?.let { session.start(it, car) }
+            else -> chosenDevice(bt)?.let { shareTrip(); LinkHub.start(it, car) }
                 ?: setStatus("No ELM327 chosen · ${Fix.TAP}", RED)
         }
+        if (device == null) LinkHub.stopRecording()
+        updateLinkButton()
+        if (resumed) askRecordingNotifications()
     }
 
     private fun setReading(on: Boolean, pressed: Boolean = false) {
@@ -619,6 +717,22 @@ class MainActivity : Activity() {
         val wanted = if (Build.VERSION.SDK_INT >= 31) arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN)
             else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
         requestPermissions(wanted, ASK_SETUP)
+    }
+
+    /** Recording can start in onStart with a saved adapter, or later during setup. */
+    private fun askRecordingNotifications() {
+        if (Build.VERSION.SDK_INT < 33 || !LinkHub.recording || prefs.getBoolean("notificationAsked", false)) return
+        prefs.edit().putBoolean("notificationAsked", true).apply()
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), ASK_NOTIFICATIONS)
+    }
+
+    private fun notificationSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+        } catch (_: ActivityNotFoundException) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+        }
     }
 
     @SuppressLint("MissingPermission")                 // asked only after BLUETOOTH_CONNECT was given
@@ -781,13 +895,17 @@ class MainActivity : Activity() {
                 title("Connect your ELM327 adapter")
                 text("1. Plug the adapter into the car's OBD socket. It is usually under the dashboard, near the driver's knees", Color.WHITE)
                 text("2. Switch the car on (READY)", Color.WHITE)
-                text("Any ELM327 works, Bluetooth or BLE: the app finds out which kind yours is. It only reads data and never changes anything in the car")
+                text("Use a compatible Bluetooth or BLE ELM327. Trip recording only reads data.")
                 main("Next") { nextStep() }
                 row(NO_ADAPTER_DEMO) { closeSetup(false); startDemo() }
             }
             Step.ALLOW -> {
                 title("Allow Bluetooth")
-                text("The app needs Bluetooth to talk to the adapter and to find it nearby. Nothing else is used", Color.WHITE)
+                text("The app needs Bluetooth to talk to the adapter and to find it nearby", Color.WHITE)
+                text("Recording starts when your adapter answers and can continue with the screen off. You can always stop it in the app.", Color.WHITE)
+                if (Build.VERSION.SDK_INT >= 33) {
+                    text("When recording starts, Android may ask separately about notifications. They let you stop from the notification shade. Recording works without them.")
+                }
                 if (Fix.toSystemPage(prefs.getInt("refusals", 0)))
                     text("Android will not ask again: in the page that opens, choose Permissions → Nearby devices → Allow", AMBER)
                 main(if (Fix.toSystemPage(prefs.getInt("refusals", 0))) "Open the app's settings" else "Allow") { askAll() }
@@ -869,8 +987,8 @@ class MainActivity : Activity() {
     private fun mayFind() = checkSelfPermission(findPermission) == PackageManager.PERMISSION_GRANTED
 
     private fun onPhase(p: Phase, seconds: Int) = when (p) {
-        Phase.LIVE -> setStatus("Reading from the car", GREEN)
-        Phase.CONNECTING -> setStatus("Connecting to the ELM327…", AMBER)
+        Phase.LIVE -> setStatus(Fix.LIVE, GREEN)
+        Phase.CONNECTING -> setStatus(Fix.CONNECTING, AMBER)
         Phase.WAITING -> {
             setStatus(if (session.elsewhere) "Adapter not found, but one with its name is near · ${Fix.TAP}"
                 else "Cannot connect · trying again in $seconds s", RED)
@@ -878,12 +996,12 @@ class MainActivity : Activity() {
             showValues()
             updateAds()
         }
-        Phase.CAR_SILENT -> setStatus("ELM327 connected, but the car is silent · switch the car to READY", AMBER)
+        Phase.CAR_SILENT -> setStatus(Fix.CAR_SILENT, AMBER)
         Phase.UNKNOWN_ADAPTER -> setStatus("The app does not know this BLE adapter · ${Fix.TAP}", RED)
         Phase.NOT_ELM -> setStatus("This BLE device does not answer like an ELM327 · ${Fix.TAP}", RED)
         Phase.OTHER_CAR -> setStatus("This is not a ${car.name} · ${Fix.TAP}", RED)
-        Phase.UNSURE -> setStatus("Reading, but the car did not say its model · values may be wrong", AMBER)
-        Phase.NO_PROFILE -> setStatus("ELM327 connected · no profile for this car yet", AMBER)
+        Phase.UNSURE -> setStatus(Fix.UNSURE, AMBER)
+        Phase.NO_PROFILE -> setStatus(Fix.NO_PROFILE, AMBER)
     }.also { carLine?.update(carText()) }.also { lastPhase = p; onSetupPhase(p) }
 
     private fun onSnapshot(s: Snapshot) {
@@ -1534,46 +1652,121 @@ class MainActivity : Activity() {
 
     private fun stamp(pattern: String, at: Date) = SimpleDateFormat(pattern, Locale.US).format(at)
 
+    /** Only the glyph moves. The button, its ripple and its accessibility bounds stay fixed. */
+    private inner class StatusButton : FrameLayout(this@MainActivity) {
+        private val glyph = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        private var visibleInWindow = false
+        private var motion: ObjectAnimator? = null
+
+        init {
+            addView(glyph, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+            isFocusable = true
+            background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(PICKED), null, panel())
+            setOnClickListener {
+                say(statusText)
+                if (Fix.link(statusText) == Chip.DISCONNECTED && demo == null) connectPressed()
+            }
+        }
+
+        override fun getAccessibilityClassName(): CharSequence = ImageButton::class.java.name
+
+        fun show(dial: Dial) {
+            if (tag == dial) return
+            stopMotion()
+            tag = dial
+            glyph.setImageResource(when (dial) {
+                Dial.LIVE -> R.drawable.ic_dial_live
+                Dial.UNCERTAIN -> R.drawable.ic_dial_uncertain
+                Dial.CONNECTING -> R.drawable.ic_dial_connecting
+                Dial.STOPPED -> R.drawable.ic_dial_stopped
+                Dial.CAR_SILENT -> R.drawable.ic_dial_car_silent
+                Dial.ERROR -> R.drawable.ic_dial_error
+                Dial.DEMO -> R.drawable.ic_dial_demo
+            })
+            syncMotion()
+        }
+
+        override fun onVisibilityAggregated(isVisible: Boolean) {
+            super.onVisibilityAggregated(isVisible)
+            visibleInWindow = isVisible
+            syncMotion()
+        }
+
+        override fun onDetachedFromWindow() {
+            visibleInWindow = false
+            stopMotion()
+            super.onDetachedFromWindow()
+        }
+
+        private fun stopMotion() {
+            val running = motion ?: return
+            running.cancel()
+            motion = null
+            glyph.scaleX = 1f
+            glyph.scaleY = 1f
+            glyph.rotation = 0f
+        }
+
+        fun syncMotion() {
+            val dial = tag
+            if (dial != Dial.LIVE && dial != Dial.CONNECTING) return
+            if (!headerStarted || !visibleInWindow || !isAttachedToWindow || !ValueAnimator.areAnimatorsEnabled()) {
+                stopMotion()
+                return
+            }
+            if (motion?.isStarted == true) return
+            val animator = if (dial == Dial.LIVE) {
+                // Even 100 ms steps: two beats in 400 ms, then 600 ms at rest.
+                val beat = floatArrayOf(1f, 1.12f, 1f, 1.10f, 1f, 1f, 1f, 1f, 1f, 1f, 1f)
+                ObjectAnimator.ofPropertyValuesHolder(glyph,
+                    PropertyValuesHolder.ofFloat(View.SCALE_X, *beat),
+                    PropertyValuesHolder.ofFloat(View.SCALE_Y, *beat))
+            } else ObjectAnimator.ofFloat(glyph, View.ROTATION, 0f, 360f)
+            animator.duration = 1000L
+            animator.interpolator = LinearInterpolator()
+            animator.repeatCount = ValueAnimator.INFINITE
+            motion = animator
+            animator.start()
+        }
+    }
+
     private fun setStatus(text: String, color: Int) {
-        if (text != statusText || color != statusColor) (driveActions ?: driveHeader)?.discardImage()
         statusText = text; statusColor = color
-        // One word on the screen; the full text for screen readers, the tooltip and Settings.
-        status.update("● ${Fix.link(text)}", color)
-        status.post { fitStatus(status) }
+        status.show(Fix.dial(text))
         status.contentDescription = text
         status.tooltipText = text
-        linkButton?.text = linkLabel()
+        updateLinkButton()
         adapterLine?.update(adapterText())
     }
 
-    /** The status size before it was made smaller to fit. */
-    private var statusSp = 16
-
-    /** Largest size up to [statusSp] at which the word fits the space it has, at least 8 sp. */
-    private fun fitStatus(v: TextView) {
-        val room = v.width - v.paddingLeft - v.paddingRight
-        if (room <= 0) return
-        val paint = android.text.TextPaint(v.paint)
-        var sp = statusSp
-        while (sp > 8) {
-            paint.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp.toFloat(), resources.displayMetrics)
-            if (paint.measureText(v.text.toString()) <= room) break
-            sp--
+    private fun updateLinkButton() {
+        val button = linkButton ?: return
+        val label = linkLabel()
+        if (!android.text.TextUtils.equals(button.text, label)) {
+            driveActions?.discardImage()
+            button.text = label
         }
-        val px = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp.toFloat(), resources.displayMetrics)
-        if (v.textSize != px) v.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp.toFloat())
     }
 
-    /** The button beside the status: Stop while values come, Connect when they do not. */
+    /** The status still offers connection help while the recording waits for the car. */
+    private fun canStopReading() = LinkHub.recording || when (Fix.link(statusText)) {
+        Chip.LIVE, Chip.CONNECTING -> true
+        else -> false
+    }
+
     private fun linkLabel() = when {
         demo != null -> STOP_DEMO
-        Fix.link(statusText) == Chip.LIVE -> "Stop"
+        canStopReading() -> "Stop"
         else -> CONNECT
     }
 
     private fun onLinkButton() = when {
         demo != null -> stopDemo()
-        Fix.link(statusText) == Chip.LIVE -> setReading(false, pressed = true)
+        canStopReading() -> setReading(false, pressed = true)
         else -> connectPressed()
     }
 
@@ -1595,6 +1788,8 @@ class MainActivity : Activity() {
     // ------------------------------ screen ------------------------------
 
     private fun build() {
+        historyPane?.remember()
+        historyPane = null
         diagScroll?.let { scrollY = it.scrollY }
         diagScroll = null
         cancelLogRefresh()
@@ -1645,14 +1840,14 @@ class MainActivity : Activity() {
         }
         val inset = dp(if (phone()) 16 else if (roomy()) 36 else 20)
         val horizontal = landscape()
-        val switchable = session.board == Board.DRIVE && horizontal
+        val drive = session.board == Board.DRIVE
+        val switchable = drive && horizontal
         val config = resources.configuration
         val header = horizontal && config.screenWidthDp >= 730 && !billing.removed &&
             target == null && kitRun == null
-        // Keep the live AdView outside the software bitmap cache. Cache the Drive
-        // controls on either side independently when the slot is in the header.
-        val bar = (if (session.board == Board.DRIVE && !header) DriveStrip(this).also { driveHeader = it }
-            else LinearLayout(this)).apply {
+        // Keep the ad and animated dial outside every DriveStrip software bitmap.
+        fun cachedControl(view: View) = DriveStrip(this).apply { addView(view) }
+        val bar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(inset, 0, inset, 0)
         }
@@ -1712,31 +1907,21 @@ class MainActivity : Activity() {
                     updateAds()
                 }
             }
-        } else if (switchable) {
-            bar.addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
-            bar.addView(driveModes(gauges))
-        } else bar.addView(heading)
-        status = TextView(this).apply {
-            val sp = if (phone() || compactBar) 13 else 16
-            textSize = sp.toFloat()
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            // Little room in the landscape top bar: less padding there.
-            if (header) setPadding(dp(2), 0, dp(4), 0) else setPadding(dp(8), 0, dp(10), 0)
-            // One word on one line: where the bar is narrow the word gets smaller, never split.
-            isSingleLine = true
-            statusSp = sp
-            addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> fitStatus(v as TextView) }
-            // A tap does what Connect does; while values come it shows the full text.
-            setOnClickListener { if (Fix.link(statusText) == Chip.DISCONNECTED && demo == null) connectPressed() else say(statusText) }
+        } else {
+            bar.addView(if (drive) cachedControl(heading) else heading, LinearLayout.LayoutParams(0, -2, 1f))
+            if (switchable) bar.addView(cachedControl(driveModes(gauges)).also { driveHeader = it })
         }
         val actions = if (switchable || header) {
-            val group = if (switchable && header) DriveStrip(this).also { driveActions = it } else LinearLayout(this)
-            group.gravity = Gravity.CENTER_VERTICAL
+            val group = LinearLayout(this)
+            group.gravity = Gravity.END or Gravity.CENTER_VERTICAL
             bar.addView(group, LinearLayout.LayoutParams(0, -2, 1f))
             group
         } else bar
-        actions.addView(status, LinearLayout.LayoutParams(0, -2, 1f))
-        actions.addView(button(linkLabel()) { onLinkButton() }.also { linkButton = it }.apply { isEnabled = !busy })
+        status = StatusButton()
+        actions.addView(status, LinearLayout.LayoutParams(dp(46), dp(46)))
+        val link = button(linkLabel()) { onLinkButton() }.apply { isEnabled = !busy }
+        linkButton = link
+        actions.addView(if (drive) cachedControl(link).also { driveActions = it } else link)
         // Reuse the two 4 dp body margins and 4 dp of tab height. Do this in
         // pixels so fractional densities retain the original no-ad body height.
         val barHeight = if (header) dp(46) + 2 * dp(4) + dp(52) - dp(48) else -2
@@ -2118,6 +2303,25 @@ class MainActivity : Activity() {
     private fun tripPossible() = car.has(Pid.CURRENT, Pid.PACK_V) && (car.has(Pid.SPEED) || car.has(Pid.MOTOR_RPM, Pid.ODOMETER))
 
     private fun tripView() = column().apply {
+        // This trip | History: the history is what the recording kept, on this phone only.
+        addView(LinearLayout(context).apply {
+            for ((label, history) in listOf("This trip" to false, "History" to true)) addView(button(label) {
+                historyShown = history
+                prefs.edit().putBoolean("historyShown", history).apply()
+                build()
+            }.apply {
+                isSelected = history == historyShown
+                if (history == historyShown) {
+                    setTextColor(NIGHT)
+                    background = android.graphics.drawable.InsetDrawable(panel().apply { setColor(BLUE) }, dp(3))
+                }
+            }, LinearLayout.LayoutParams(0, dp(48), 1f))
+        }, LinearLayout.LayoutParams(-1, -2))
+        if (historyShown) {
+            // Only the history body scrolls. Keep the trip switch above it in either orientation.
+            section(historyBody(), 1f)
+            return@apply
+        }
         addView(grid(listOf("avg" to "Trip average", "km" to "Distance", "energy" to "Energy",
             "duration" to "Duration"), if (wide()) 4 else 2, 28), LinearLayout.LayoutParams(-1, dp(if (wide()) 76 else 140)))
         val bar = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -2148,11 +2352,290 @@ class MainActivity : Activity() {
                 isChecked = autoReset
                 setOnCheckedChangeListener { _, on -> autoReset = on; prefs.edit().putBoolean("autoReset", on).apply() }
             }, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(button("Reset trip") { trip = Trip.restore(null, scale, car.has(Pid.SPEED)); saveTrip(); showValues() })
+            addView(button("Reset trip") { trip = Trip.restore(null, scale, car.has(Pid.SPEED)); saveTrip(); shareTrip(); showValues() })
         }, LinearLayout.LayoutParams(-1, -2))
     }
 
     private fun barsShown() = if (roomy()) 12 else 8
+
+    // ---------------------------- history ----------------------------
+
+    private class HistoryPlace {
+        var limit = HISTORY_PAGE
+        var y = 0
+        var tripId: Long? = null
+        var offset = 0
+    }
+
+    /** Keep the same trip in view when rows wrap differently or a new trip arrives above it. */
+    private inner class HistoryPane {
+        val scroll = ScrollView(this@MainActivity)
+        private val place = historyPlaces.getOrPut(car.id) { HistoryPlace() }
+        var dirty = false
+
+        fun remember() {
+            val body = scroll.getChildAt(0) as? LinearLayout ?: return
+            if (!body.isLaidOut) return  // consecutive builds before the first layout
+            place.y = scroll.scrollY
+            place.tripId = null
+            for (i in 0 until body.childCount) {
+                val row = body.getChildAt(i)
+                if (row.bottom <= place.y) continue
+                place.tripId = row.tag as? Long
+                place.offset = place.y - row.top
+                break
+            }
+        }
+
+        fun refresh() {
+            remember()
+            dirty = false
+            val body = column()
+            historyView(body, place)
+            scroll.removeAllViews()
+            scroll.addView(body)
+            if (place.y == 0) return
+            body.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+                override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int) {
+                    body.removeOnLayoutChangeListener(this)
+                    val row = place.tripId?.let { body.findViewWithTag<View>(it) }
+                    val y = if (row == null) place.y else row.top + minOf(place.offset, row.height - 1)
+                    scroll.scrollTo(0, y)
+                }
+            })
+        }
+    }
+
+    private fun historyBody(): ScrollView {
+        if (demo != null) {
+            val body = column()
+            historyHeader(body, "The demo records no trips. Your own trips appear here when you read your car.")
+            return ScrollView(this).apply { addView(body) }
+        }
+        val pane = HistoryPane()
+        historyPane = pane
+        pane.refresh()
+        return pane.scroll
+    }
+
+    private fun historyHeader(col: LinearLayout, disabledReason: String?) {
+        val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        head.line(if (demo == null) "Trips" else "Demo trips", Color.WHITE, 20f)
+            .layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+        val export = button("Export CSV") { exportHistory() }
+        if (disabledReason != null) {
+            export.isEnabled = false
+            export.contentDescription = "Export CSV unavailable. $disabledReason"
+            // InsetDrawable replaces the padding set by button() with its own insets.
+            val padding = android.graphics.Rect(export.paddingLeft, export.paddingTop, export.paddingRight, export.paddingBottom)
+            export.background = android.graphics.drawable.InsetDrawable(panel().apply {
+                setColor(Color.TRANSPARENT)
+                setStroke(dp(1), LINE)
+            }, dp(3))
+            export.setPadding(padding.left, padding.top, padding.right, padding.bottom)
+        }
+        head.addView(export)
+        col.addView(head, LinearLayout.LayoutParams(-1, -2))
+        if (disabledReason != null) col.line(disabledReason, MUTED)
+        if (demo == null) col.line("CSV files are saved in ${Recorder.folder(this)}", MUTED, 14f)
+    }
+
+    /**
+     * Learned turns per km of the real car. During the demo [scale] is a made-up one, which
+     * must never fill in the distance of a saved trip (review H8).
+     */
+    private fun historyPerKm() = (LinkHub.scale ?: scale).value
+
+    private fun historyView(col: LinearLayout, place: HistoryPlace) {
+        val perKm = historyPerKm()
+        val trips = LinkHub.history.trips(car.id)          // all of them: older ones still count (review E4)
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val first = today.minusDays(13)
+        val from = first.atStartOfDay(zone).toInstant().toEpochMilli()
+        val recent = trips.takeWhile { it.start >= from }
+        val daily = recent.groupBy { Instant.ofEpochMilli(it.start).atZone(zone).toLocalDate() }
+        col.line("Last 14 days · kWh/100 km per day · weighted by distance", MUTED, 13f)
+        col.addView(Bars(this, 14).apply {
+            val average = TripRecord.average(recent, perKm)
+            if (average == null) {
+                val empty = when {
+                    trips.isEmpty() -> "No trips yet"
+                    recent.isEmpty() -> "No trips in 14 days"
+                    else -> "No eligible averages yet"
+                }
+                show(emptyList(), null, empty)
+            } else {
+                val format = DateTimeFormatter.ofPattern("d MMM", Locale.US)
+                val narrow = phone()
+                val descriptions = ArrayList<String>(14)
+                val days = List(14) { index ->
+                    val date = first.plusDays(index.toLong())
+                    val day = daily[date].orEmpty()
+                    val v = TripRecord.average(day, perKm)
+                    val label = date.format(format)
+                    descriptions.add(label + " " + (v?.let { "%.1f kWh/100 km".fmt(it) } ?: NO_DATA))
+                    Bars.Bar(if (narrow) date.dayOfMonth.toString() else label,
+                        v?.let { "%.0f".fmt(it) } ?: if (day.isEmpty()) "" else "–", v?.let(::chartValue))
+                }
+                show(days, chartValue(average), "")
+                contentDescription = descriptions.joinToString()
+            }
+        }, LinearLayout.LayoutParams(-1, dp(if (roomy()) 200 else 160)))
+        val monthStart = today.withDayOfMonth(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val month = trips.takeWhile { it.start >= monthStart }
+        val km = month.sumOf { it.km(perKm) ?: 0.0 }
+        col.line(stamp("MMMM", Date(monthStart)) + " · " + "%.0f km".fmt(km) +
+            (TripRecord.average(month, perKm)?.let { " · %.1f kWh/100 km".fmt(it) } ?: ""), Color.WHITE, 18f)
+        // Health only as a screen saw it, with its date: it is never read in the background.
+        trips.firstOrNull { it.soh != null }?.let { r ->
+            val oldest = trips.lastOrNull { it.soh != null }
+            col.line("Battery health (SoH) %.1f %% · %s".fmt(r.soh!!, stamp("d MMM", Date(r.sohAt ?: r.start))) +
+                (if (oldest != null && oldest !== r) " · %+.1f since %s".fmt(r.soh - oldest.soh!!, stamp("d MMM", Date(oldest.sohAt ?: oldest.start))) else "") +
+                (if (car[Pid.SOH]?.confirmed == false) " · unconfirmed on ${car.name}" else ""), MUTED)
+        }
+        historyHeader(col, if (trips.isEmpty())
+            "A trip is saved when recording stops, or after a 30-minute break." else null)
+        fun appendPage(start: Int) {
+            val end = minOf(place.limit, trips.size)
+            for (i in start until end) {
+                val r = trips[i]
+                val rate = r.per100(perKm)?.let { "%.1f kWh/100 km".fmt(it) } ?: "not counted"
+                val dist = r.km(perKm)?.let { "%.1f km".fmt(it) } ?: "distance learning"
+                col.addView(button("${tripWhen(r.start, today)} · $dist · $rate") { tripDetail(r) }.apply {
+                    tag = r.id
+                    gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                }, LinearLayout.LayoutParams(-1, -2))
+            }
+            if (end < trips.size) {
+                lateinit var more: Button
+                more = button("Show more") {
+                    col.removeView(more)
+                    place.limit += HISTORY_PAGE
+                    appendPage(end)
+                }
+                col.addView(more, LinearLayout.LayoutParams(-1, -2))
+            }
+        }
+        appendPage(0)
+    }
+
+    private fun tripWhen(at: Long, today: LocalDate): String {
+        val date = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate()
+        return when {
+            date.year != today.year -> stamp("EEE d MMM yyyy HH:mm", Date(at))
+            date == today -> "Today " + stamp("HH:mm", Date(at))
+            date == today.minusDays(1) -> "Yesterday " + stamp("HH:mm", Date(at))
+            else -> stamp("EEE d MMM HH:mm", Date(at))
+        }
+    }
+
+    /** A separate window keeps the expanded history list and its scroll position intact. */
+    private fun tripDetail(r: TripRecord) {
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val root = column().apply {
+            background = panel().apply { setColor(NIGHT); setStroke(dp(1), LINE) }
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+        val header = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(button("‹ Trips") { dialog.dismiss() }.apply { setTextColor(BLUE) })
+            line("One trip", Color.WHITE, 18f).setPadding(dp(12), 0, 0, 0)
+        }
+        root.addView(header)
+        root.rule()
+        val body = column()
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val startDate = Instant.ofEpochMilli(r.start).atZone(zone).toLocalDate()
+        val endDate = Instant.ofEpochMilli(r.end).atZone(zone).toLocalDate()
+        val end = stamp(when {
+            startDate == endDate -> "HH:mm"
+            endDate.year != today.year -> "d MMM yyyy HH:mm"
+            else -> "d MMM HH:mm"
+        }, Date(r.end))
+        val minutes = (r.end - r.start) / 60_000
+        body.line("${tripWhen(r.start, today)} – $end", Color.WHITE, 18f).setTypeface(null, Typeface.BOLD)
+        body.line(car.name + " · " + if (minutes < 1) "<1 min" else "$minutes min", MUTED, 14f)
+
+        fun card() = column().apply {
+            background = panel()
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            body.addView(this, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        }
+        fun LinearLayout.metric(label: String, value: String, color: Int = Color.WHITE) {
+            val row = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+            row.line(label, MUTED, 15f).layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+            row.line(value, if (value == NO_DATA) MUTED else color).apply {
+                gravity = Gravity.END
+                layoutParams = LinearLayout.LayoutParams(0, -2, 1.2f)
+            }
+            addView(row)
+        }
+        val scale = historyPerKm()
+        val km = r.km(scale)
+        val rate = r.per100(scale)
+        card().apply {
+            line("Net consumption", MUTED, 15f)
+            line(rate?.let { "%.1f kWh/100 km".fmt(it) } ?: NO_DATA,
+                if (rate != null) BLUE else MUTED, if (phone()) 24f else 28f).setTypeface(null, Typeface.BOLD)
+            metric("Distance", km?.let { "%.1f km".fmt(it) } ?: "Learning")
+            if (km == null) line("Distance is still being calibrated.", MUTED, 14f)
+            else if (km < TripRecord.MIN_KM) line("Under 0.3 km · excluded from averages", MUTED, 14f)
+        }
+        card().apply {
+            metric("Energy out", "%.2f kWh".fmt(r.kwhOut))
+            metric("Recovered", "%.2f kWh".fmt(r.kwhBack), GREEN)
+            rule()
+            metric("Net used", "%.2f kWh".fmt(r.kwhNet), BLUE)
+        }
+        card().apply {
+            val lastCharge = r.socEnd?.let { soc ->
+                "%.0f %%".fmt(soc) + (r.socEndAt?.let { " at " + stamp("HH:mm", Date(it)) } ?: "")
+            }
+            val unconfirmed = r.soh != null && car[Pid.SOH]?.confirmed == false
+            metric("Start charge", r.socStart?.let { "%.0f %%".fmt(it) } ?: NO_DATA)
+            metric("Last charge", lastCharge ?: NO_DATA)
+            if (car.dashFit != null && (r.socStart != null || r.socEnd != null))
+                line("Charge is estimated.", MUTED, 14f)
+            metric("Battery temp", if (r.tempMin != null && r.tempMax != null)
+                "%.1f–%.1f °C".fmt(r.tempMin, r.tempMax) else NO_DATA)
+            metric(if (unconfirmed) "Battery health*" else "Battery health",
+                r.soh?.let { "%.1f %%".fmt(it) + (r.sohAt?.let { at -> " · " + stamp("d MMM", Date(at)) } ?: "") } ?: NO_DATA)
+            if (unconfirmed) line("* Unconfirmed on ${car.name}", AMBER, 14f)
+        }
+        body.line("Battery readings come from times the app was on screen. Saved on this device. Export CSV from History to ${Recorder.folder(this)}", MUTED, 14f)
+        root.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(-1, -2, 1f))
+        dialog.setContentView(root)
+        dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        dialog.window?.setLayout(minOf((resources.displayMetrics.widthPixels * 0.94).toInt(), dp(640)), ViewGroup.LayoutParams.WRAP_CONTENT)
+        dialog.show()
+    }
+
+    /** All saved trips of this car as CSV in Downloads. Nothing leaves the phone otherwise. */
+    private fun exportHistory() {
+        if (demo != null) return
+        val perKm = historyPerKm()
+        val all = LinkHub.history.tripsOrNull(car.id) ?: run { say("The history could not be read"); return }
+        val out = Recorder(applicationContext, ::addLog)
+        val name = "evlivecheck-history-${car.id}-${stamp("yyyyMMdd-HHmm", Date())}.csv"
+        if (!out.start(name, "start,end,km,kwh_out,kwh_recovered,kwh_net,kwh_per_100km,soc_start,soc_end,soc_end_at,temp_min,temp_max,soh")) {
+            say("The file could not be written"); return
+        }
+        fun n(v: Double?, f: String) = v?.let { f.fmt(it) } ?: ""
+        fun t(at: Long?) = at?.let { stamp("yyyy-MM-dd HH:mm", Date(it)) } ?: ""
+        // soc_end is the last charge a screen showed, so the time it was read goes with it (review D4).
+        for (r in all.reversed())
+            out.row(listOf(t(r.start), t(r.end),
+                n(r.km(perKm), "%.2f"), n(r.kwhOut, "%.3f"), n(r.kwhBack, "%.3f"), n(r.kwhNet, "%.3f"), n(r.per100(perKm), "%.2f"),
+                n(r.socStart, "%.0f"), n(r.socEnd, "%.0f"), t(r.socEndAt), n(r.tempMin, "%.1f"), n(r.tempMax, "%.1f"),
+                n(r.soh, "%.1f")).joinToString(","))
+        out.stop()
+        // "Saved" only for a complete file (review E6).
+        say(if (out.failed || out.rows != all.size) "Export failed · the file in ${out.place} is not complete"
+            else "Saved ${out.rows} trips to ${out.place}")
+    }
 
     // Keep full precision in Trip. Sub-tenth changes do not need another chart redraw.
     private fun chartValue(value: Double) = kotlin.math.round(value * 10) / 10
@@ -2749,6 +3232,7 @@ class MainActivity : Activity() {
             "It has: " + session.unknownServices.joinToString(" "), RED)
         col.addView(button(SET_UP) { openSetup(Step.FIND) }.apply { isEnabled = !busy },
             LinearLayout.LayoutParams(-2, -2))
+        col.addView(button("Recording notifications", ::notificationSettings), LinearLayout.LayoutParams(-2, -2))
         col.addView(if (demo != null) button(STOP_DEMO) { stopDemo() } else button(TRY_DEMO) { startDemo() }
             .apply { isEnabled = !busy && !driving && !car.generic }, LinearLayout.LayoutParams(-2, -2))
         col.rule()
@@ -2804,14 +3288,22 @@ class MainActivity : Activity() {
         return ScrollView(this).apply { addView(body) }
     }
 
+    private fun recordingHint() = when {
+        !LinkHub.recording -> ""
+        LinkHub.answering -> " · recording in the background"
+        else -> " · waiting for the car"
+    }
+
     /** The chosen adapter and its link, without saying which kind it is. */
     @SuppressLint("MissingPermission")
     private fun adapterText(): String {
+        adapterHint = recordingHint()
         val bt = adapter
         val name = prefs.getString("deviceName", null)
             ?: bt?.takeIf { hasPermission() }?.let { chosenDevice(it)?.device?.name }
         if (name == null) return "No adapter chosen"
-        return if (demo != null) "$name · not used during the demo" else "$name · $statusText"
+        return if (demo != null) "$name · not used during the demo"
+            else "$name · $statusText$adapterHint"
     }
 
     /** "Find my car" on Settings: the same question as in the setup, answered in a short message. */
@@ -2902,6 +3394,8 @@ class MainActivity : Activity() {
             Pid.SOC, Pid.DCDC_W, Pid.TEMP_LO, Pid.TEMP_HI, Pid.MOTOR_TEMP, Pid.REGEN)
         const val FIRST_CAR = "maxus9"
         const val ASK_SETUP = 3
+        const val ASK_NOTIFICATIONS = 5
+        const val HISTORY_PAGE = 30
         const val ASK_BLUETOOTH = 4
         const val SET_UP = "Choose the adapter"
         const val TRY_DEMO = "Try the demo"

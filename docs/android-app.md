@@ -34,6 +34,7 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | – | First start: a setup finds and pairs the adapter inside the app and asks the car its model; problems take you to their fix (0.22.0) | desk: unit tests, traces unchanged. Phone and car pending |
 | – | Demo with made-up values for people without a car or adapter; a dialog when a new version is ready, also in the Play build (0.23.0) | desk: unit tests (DemoTest). Phone pending; the Play update only after 0.23.0 is on the test track |
 | – | Settings: one Adapter section with one button, version and Play state, no daily-count checkbox; dual adapters BLE first with Classic fallback; one-word status with Connect (0.24.0) | desk: unit tests. Phone: Settings pending; the fallback needs a real dual adapter |
+| – | Recording goes on with the screen off (foreground service, notification with Stop); energy history per trip on the phone, History on the Energy cons. page, CSV export, the demo kept apart from it; the status as a dial icon with seven states (0.25.0) | desk: unit tests (EnergyLogTest, HistoryReview, SetupTest for the dial), traces unchanged. Phone (Galaxy A37, test build): demo, empty History, Settings, dial for error and demo. Background in the car pending |
 | – | Updates also from meritrise/EVLiveCheck, the repository's next home (0.20.2) | desk: unit tests only. The move itself has not happened yet |
 | – | Ad fixes found on a phone (0.20.1): large banner at most 120 dp and only on screens 600 dp high or more, no ads under 400 dp, "not offered yet" text | 0.20.0 tried on a Galaxy A37, Android 17, test ads: Back, screen edges and the ad rule worked |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
@@ -61,23 +62,75 @@ plug in, allow Bluetooth, turn it on, choose the adapter, connect, find the car.
 - Someone with a saved adapter, or the one paired device that looks like one, never sees
   the setup by itself. **Settings → Choose the adapter** opens its list any time (from
   0.24.0 the only adapter control on Settings; 0.22.0 and 0.23.0 also had the old lists).
-- **Status and Connect (from 0.24.0).** The top bar says one word: LIVE (values are coming,
-  amber when the model or the profile is unsure), DEMO, or DISCONNECTED. The full text is in
-  the tooltip, for screen readers, and on Settings under the adapter name. Beside it: **Stop**
-  while LIVE, **Stop demo** in the demo, **Connect** otherwise. Connect (or a tap on the
-  status) starts reading after Stop, else goes straight to the fix: Android's own question
-  for Bluetooth permission and for Bluetooth off, otherwise the setup at the right step; while
-  it is still connecting or the car is silent, the setup's Connect step with what to check and
-  *Stop connecting*. (0.22.0 and 0.23.0 showed the full text with "tap to fix" and Read/Stop.)
-  A reconnect while driving never changes the page.
+- **Status and Connect (from 0.24.0; a dial icon from 0.25.0).** The top bar shows one icon,
+  a dial, with no words (owner's choice). The shape differs per state, so it reads without
+  colour:
+
+  | State | Colour | Dial |
+  |---|---|---|
+  | Live: values are coming | mint | pulse in a ring, beats like a heart |
+  | Uncertain: the car did not say its model, or no profile yet | amber | exclamation in an open ring |
+  | Connecting to the ELM327 | amber | segmented ring, turns |
+  | Stopped by the user | grey | pause in a ring |
+  | Car silent: the adapter answers, the car does not | amber | crescent in a ring |
+  | Error: cannot connect (also while waiting to try again), Bluetooth off or not allowed, no adapter, not an ELM327, another car | red | cross in an octagon |
+  | Demo | blue | play in a ring |
+
+  Only Live and Connecting move, and only while the icon is on screen; with animations off
+  on the phone they stand still. The full text shows on a tap, in the tooltip, for screen
+  readers and on Settings under the adapter name. Beside it: **Stop** while live, uncertain
+  or connecting (and while recording), **Stop demo** in the demo, **Connect** otherwise.
+  Connect (or a tap on the icon when stopped, silent or in error) starts reading after Stop,
+  else goes straight to the fix: Android's own question for Bluetooth permission and for
+  Bluetooth off, otherwise the setup at the right step; while it is still connecting or the
+  car is silent, the setup's Connect step with what to check and *Stop connecting*.
+  (0.24.0 said one word, LIVE, DEMO or DISCONNECTED; 0.22.0 and 0.23.0 showed the full text
+  with "tap to fix" and Read/Stop.) A reconnect while driving never changes the page.
+
+**Background recording and history (from 0.25.0).** Once the adapter answers, a foreground
+service keeps the link while the screen is off or another app is in front. A notification
+("recording this trip", km and kWh/100 km) has Open and Stop; it stops by itself 5 minutes
+after the car stops answering, and never looks for the adapter in the background (no BLE
+search either: the known address is tried as it is). Android 13+ asks for notifications once,
+the first time recording starts; refusing only hides the notification, and **Settings →
+Recording notifications** turns them on later. Settings adds "recording in the background"
+to the adapter line only while the car answers, and "waiting for the car" until it does.
+- **What is read without a screen (owner's rule, 2026-12-25): only what the history needs.**
+
+| Value | Background | Why |
+|---|---|---|
+| Current, pack voltage | every 2 s | kW = V × A; energy out and back |
+| Road speed (cars that have it, e.g. Aion V) | every 2 s | distance, motion |
+| Motor rpm (cars without road speed, e.g. MAXUS 9) | every 2 s | motion, turns → km |
+| Odometer | every 4 s, only while turns per km is still learned | calibration |
+| Charge, temperatures, health, everything else | not read | not needed for consumption |
+
+  MAXUS 9: 7E5 B043 + B042, 7E3 B402 (+ E101 while learning). Aion V: 7E2 1404 + 1401,
+  7E3 1477. "Other car": nothing in the background, and choosing it ends a recording. With the
+  app on the screen the pages read exactly as before.
+- **History:** one row per trip in `history.db` (app storage only; backups are off): energy
+  out, recovered (regen while moving), net, km (or motor turns while the scale is learned),
+  kWh/100 km. Distance and energy follow the same rules as *This trip*. Charge, temperatures
+  and health only as the screen saw them, with the time they were read, otherwise empty. A
+  trip ends with Stop or after a 30-minute break; trips under 0.3 km do not count in averages,
+  which are weighted by distance. A copy is saved every minute: when Android ends the app
+  during a trip, that copy becomes the trip the next time the app opens, unless it is under a
+  minute with under 0.01 kWh. The demo never records.
+- **Energy cons. → History:** 14 days of bars, this month, battery health with its date, the
+  trips (tap for details; 30 at a time with *Show more*; the list keeps its place when the
+  phone turns; trips of an earlier year show the year). It refreshes when a trip is saved.
+  Export CSV writes all trips, with `soc_end_at`, the time the last charge was seen, to
+  Download/EVDash (the app's own folder before Android 10); the page says where. In the demo,
+  History shows no real trips and Export is off.
 
 **Demo (from 0.23.0).** *No adapter yet? Try the demo* in the setup, or *Try the demo* on
 Settings, fills every page with made-up values: a 10 minute loop of parked, city with
 stops, highway, slowing down with regen, parked. It is computed in `core/Demo.kt` for the
 chosen car, inside that profile's ranges; nothing comes from a car or a file.
-- The status says "DEMO · sample data, not from a car" ("DEMO" in the landscape top bar).
+- The status icon is the demo dial (play in a blue ring); a tap shows "DEMO · sample data,
+  not from a car" (from 0.25.0; the word "DEMO" before).
 - Nothing is sent to any adapter. Scan, recording and the field kit do not run, and the
-  demo trip and its distance are never stored or learned.
+  demo trip and its distance are never stored or learned. History shows no real trips.
 - Ads follow the parked rule: the demo's motion is not the phone's.
 - *Stop demo* in the top bar, choosing an adapter, or closing the app ends it.
 
@@ -457,7 +510,7 @@ follows what the app knows about the car (`core/AdRule.kt`):
 | The screen is less than 600 dp high, for example the car box or a split screen (from 0.20.1) | small instead of large |
 
 **Landscape (from 0.21.0).** The banner moves into the top bar, between the title
-(and on Drive the Energy Flow / Gauges switch) and the status with Read/Stop. The top
+(and on Drive the Energy Flow / Gauges switch) and the status with Connect/Stop. The top
 bar grows and the tabs shrink to 48 dp, so the page keeps the height it has without
 an ad. Rules there:
 - Always the small 320×50 banner, and only when the bar is wide enough after the
@@ -467,8 +520,8 @@ an ad. Rules there:
   after Stop. While reading and moving, or when motion is not known on a live link,
   Drive shows none.
 - It refreshes like any banner, also while the car moves (the user's choice).
-- The status in the top bar is shortened ("Stopped", "No ELM327"); the full text is
-  in the long-press tooltip.
+- The status in the top bar is the same dial icon as in portrait (from 0.25.0; a short
+  text before); the full text is in the tooltip and on a tap.
 - Portrait keeps the banner row above the tabs as in 0.20.1.
 
 - The large banner is an inline adaptive banner, at most 120 dp and a quarter of

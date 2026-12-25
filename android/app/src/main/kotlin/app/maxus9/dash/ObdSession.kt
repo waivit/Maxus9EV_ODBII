@@ -71,6 +71,10 @@ class ObdSession(
     private var run: Run? = null
     /** What to read. The worker notices a change within 50 ms. */
     @Volatile var board = Board.MAIN
+    /** No screen shows values: read only what the energy history needs (see [LiveReader.recordOnly]). */
+    @Volatile var recordOnly = false
+    /** The distance per motor turn is still being learned, so the odometer is still read in [recordOnly]. */
+    @Volatile var learning = true
     /** Whether the car on this connection is the chosen model. */
     @Volatile var identity = Identity.ASKING; private set
     /** Service numbers of a BLE device the app does not know, for the Link page. */
@@ -223,7 +227,9 @@ class ObdSession(
 
         /** Not found is no reason to give up: some adapters are silent but still take a connection. */
         private fun connectBle(d: Dongle): Link {
-            val seen = seek.find(d.device.address, d.name)
+            // No search while no screen is shown: the app does not look for the adapter in the
+            // background (Android also limits scans then). The known address is tried as it is.
+            val seen = if (recordOnly) null else seek.find(d.device.address, d.name)
             if (seen != null) Thread.sleep(SETTLE_MS)
             return open(BleLink(GattRadio(app, seen ?: d.device), log)).open()
         }
@@ -250,6 +256,9 @@ class ObdSession(
                     post(done)
                 }
                 val shown = board
+                val record = recordOnly
+                live.recordOnly = record
+                live.learning = learning
                 val begun = SystemClock.elapsedRealtime()
                 val watching = watch
                 if (watching != null) {
@@ -299,7 +308,7 @@ class ObdSession(
                 val until = if (ok == 0 && !recording && (shown != Board.TEST || who == Identity.OTHER)) ended + 5000
                     // A drive log keeps the pace it had before the overview slowed down.
                     else maxOf(begun + live.nextRoundMs(shown).let { if (recording) minOf(it, 2_000L) else it }, ended + 50)
-                while (job == null && board == shown && watch == null) {
+                while (job == null && board == shown && recordOnly == record && watch == null) {
                     val left = until - SystemClock.elapsedRealtime()
                     if (left <= 0) break
                     Thread.sleep(minOf(50L, left))

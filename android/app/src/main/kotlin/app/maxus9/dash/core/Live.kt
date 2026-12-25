@@ -156,6 +156,8 @@ class LiveReader(
     @Volatile var recordOnly = false
     /** Turns per km not known yet: the odometer is still needed in [recordOnly]. */
     @Volatile var learning = true
+    /** The car screen (Android Auto) shows the charge: in [recordOnly] it is read every 30 s (owner, 0.26.0). */
+    @Volatile var carShown = false
 
     /** The values [recordOnly] reads, in this order. Road speed replaces motor turns where the car has it. */
     val recordSet: List<Pid> = listOf(Pid.CURRENT, Pid.PACK_V, if (car.has(Pid.SPEED)) Pid.SPEED else Pid.MOTOR_RPM)
@@ -208,6 +210,11 @@ class LiveReader(
             val read = read(Pid.ODOMETER)
             if (read) ok++
             asked[Pid.ODOMETER] = if (read) start else start - ODOMETER.every + minOf(ODOMETER.every, RETRY_MS)
+        }
+        if (carShown && car.has(Pid.SOC) && due(Pid.SOC, CAR_SOC_MS, start)) {
+            val read = read(Pid.SOC)
+            if (read) ok++
+            asked[Pid.SOC] = if (read) start else start - CAR_SOC_MS + minOf(CAR_SOC_MS, RETRY_MS)
         }
         return ok
     }
@@ -265,6 +272,8 @@ class LiveReader(
         private const val PARKED_MS = 5_000L
         /** One round of the history-only reads. */
         const val RECORD_MS = 2_000L
+        /** How often the charge is read for the car screen in [recordOnly]. */
+        const val CAR_SOC_MS = 30_000L
 
         /**
          * Time from the start of one round to the next. The overview is for a parked car,

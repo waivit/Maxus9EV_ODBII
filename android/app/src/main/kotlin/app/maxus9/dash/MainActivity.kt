@@ -338,9 +338,8 @@ class MainActivity : Activity() {
         super.onCreate(state)
         LinkHub.init(this)                           // the link may already run: it outlives the screen
         reading = prefs.getBoolean("reading", true)
-        cars = assets.list("cars").orEmpty().sorted()
-            .map { CarProfile.parse(assets.open("cars/$it").reader().use { r -> r.readText() }) }
-        car = cars.firstOrNull { it.id == prefs.getString("car", FIRST_CAR) } ?: cars.first { it.id == FIRST_CAR }
+        cars = LinkHub.cars()
+        car = LinkHub.savedCar(cars)
         board = prefs.getInt("board", 0).coerceIn(BOARDS.indices)
         barMinutes = prefs.getInt("barMinutes", 5).takeIf { it in Trip.STEPS } ?: 5
         historyShown = prefs.getBoolean("historyShown", false)
@@ -421,13 +420,9 @@ class MainActivity : Activity() {
     }
 
     private fun newTripFresh(keep: Boolean) {
-        val old = if (keep) trips.load(car.id) else null
-        if (car.has(Pid.SPEED)) { scale = Trip.metres(); trip = Trip.restore(old, scale, true); tripSaved = trip.fullMinutes; return }
-        val of = if (car.id == FIRST_CAR) "" else "." + car.id
-        scale = TurnsPerKm(prefs.getFloat("learnedKm$of", 0f).toDouble(), prefs.getFloat("learnedTurns$of", 0f).toDouble()) { km, turns ->
-            prefs.edit().putFloat("learnedKm$of", km.toFloat()).putFloat("learnedTurns$of", turns.toFloat()).apply()
-        }
-        trip = Trip.restore(old, scale)
+        val (t, s) = LinkHub.freshTrip(car, keep)  // shared with Start on the car screen
+        scale = s
+        trip = t
         tripSaved = trip.fullMinutes
     }
 
@@ -467,8 +462,13 @@ class MainActivity : Activity() {
         super.onStart()
         registerReceiver(btState, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
         LinkHub.visible = true
+        LinkHub.phoneStarted = true
+        // Start or Stop may have been pressed on the car screen or in the notification meanwhile.
+        reading = prefs.getBoolean("reading", reading)
         // The trip went on in the background: take it back before anything is added.
-        if (LinkHub.recording && LinkHub.car?.id == car.id) LinkHub.trip?.let { trip = it; tripSaved = LinkHub.tripSaved }
+        if (LinkHub.recording && LinkHub.car?.id == car.id) LinkHub.trip?.let {
+            trip = it; tripSaved = LinkHub.tripSaved; LinkHub.scale?.let { s -> scale = s }
+        }
         connect(rejoin = true)
         headerStarted = true
         status.syncMotion()
@@ -493,6 +493,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         if (LinkHub.screen === screenLink) LinkHub.screen = null
+        if (demo != null) LinkHub.demo = false        // closing the app ends the demo
         updater.close(); adSlot.destroy(); billing.close(); super.onDestroy()
     }
 
@@ -506,6 +507,7 @@ class MainActivity : Activity() {
         override fun onFreezeDone(replies: List<FreezeReply>?) = this@MainActivity.onFreezeDone(replies)
         override fun onLog(line: String) = addLog(line)
         override fun onRecordingStopped() { reading = false; connect(); build() }
+        override fun onStartFromCar() = setReading(true)
         override fun onHistoryChanged() {
             // The tab preference can remain set while a different page or the demo is visible.
             val pane = historyPane ?: return
@@ -514,6 +516,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        LinkHub.phoneStarted = false
         headerStarted = false
         status.syncMotion()
         window.decorView.removeCallbacks(ticker)
@@ -649,15 +652,7 @@ class MainActivity : Activity() {
      * The saved adapter, else the only paired device that looks like one. A BLE adapter is
      * only ever used after the user picked it: no pairing stands between it and a stranger's.
      */
-    @SuppressLint("MissingPermission")
-    private fun chosenDevice(bt: BluetoothAdapter): Dongle? {
-        val saved = prefs.getString("device", null)
-        if (saved != null && prefs.getBoolean("deviceBle", false)) return Dongle(bt.getRemoteDevice(saved), true, prefs.getString("deviceName", null))
-        val paired = ObdSession.paired(bt)
-        val d = paired.firstOrNull { it.address == saved }
-            ?: paired.filter { d -> HINTS.any { (d.name ?: "").uppercase(Locale.ROOT).contains(it) } }.singleOrNull()
-        return d?.let { Dongle(it, false) }
-    }
+    private fun chosenDevice(bt: BluetoothAdapter): Dongle? = LinkHub.chosenDevice(bt)
 
     private fun choose(address: String, name: String, ble: Boolean) {
         stopDemo()
@@ -675,6 +670,7 @@ class MainActivity : Activity() {
         stopRecording()
         saveTrip()
         demo = Demo(car)
+        LinkHub.demo = true
         demoSince = SystemClock.elapsedRealtime()
         // Its own trip and distance scale: nothing it shows is learned or kept.
         scale = TurnsPerKm(TurnsPerKm.NEEDED_KM.toDouble(), TurnsPerKm.NEEDED_KM * Demo.TURNS_PER_KM)
@@ -689,6 +685,7 @@ class MainActivity : Activity() {
     private fun stopDemo() {
         if (demo == null) return
         demo = null
+        LinkHub.demo = false
         window.decorView.removeCallbacks(demoTick)
         snapshot = null
         newTrip(keep = true)
@@ -3392,7 +3389,7 @@ class MainActivity : Activity() {
         const val DRIVE_GAUGES = "driveGauges"
         val DRIVE_READINGS = arrayOf(Pid.CURRENT, Pid.PACK_V, Pid.MOTOR_RPM, Pid.SPEED,
             Pid.SOC, Pid.DCDC_W, Pid.TEMP_LO, Pid.TEMP_HI, Pid.MOTOR_TEMP, Pid.REGEN)
-        const val FIRST_CAR = "maxus9"
+        const val FIRST_CAR = LinkHub.FIRST_CAR
         const val ASK_SETUP = 3
         const val ASK_NOTIFICATIONS = 5
         const val HISTORY_PAGE = 30
@@ -3404,7 +3401,7 @@ class MainActivity : Activity() {
         const val NO_ADAPTER_DEMO = "No adapter yet? Try the demo"
         /** Setup buttons drawn like the main action of a page. */
         val PRIMARY = setOf(SET_UP, "Next", "Allow", "Open the app's settings", "Turn on Bluetooth", "Done")
-        val HINTS = listOf("OBD", "ELM", "VLINK", "V-LINK")
+        val HINTS = LinkHub.HINTS
         const val HOLD = "Hold for 2 seconds to clear"
         const val INTRO = "Trouble codes are read only when you press Scan · use it while parked · " +
             "nothing is cleared without your confirmation"

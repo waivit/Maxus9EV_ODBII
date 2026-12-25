@@ -35,6 +35,7 @@ owner's own car. The ESP32 inspects customers' cars and stays read-only
 | – | Demo with made-up values for people without a car or adapter; a dialog when a new version is ready, also in the Play build (0.23.0) | desk: unit tests (DemoTest). Phone pending; the Play update only after 0.23.0 is on the test track |
 | – | Settings: one Adapter section with one button, version and Play state, no daily-count checkbox; dual adapters BLE first with Classic fallback; one-word status with Connect (0.24.0) | desk: unit tests. Phone: Settings pending; the fallback needs a real dual adapter |
 | – | Recording goes on with the screen off (foreground service, notification with Stop); energy history per trip on the phone, History on the Energy cons. page, CSV export, the demo kept apart from it; the status as a dial icon with seven states (0.25.0) | desk: unit tests (EnergyLogTest, HistoryReview, SetupTest for the dial), traces unchanged. Phone (Galaxy A37, test build): demo, empty History, Settings, dial for error and demo. Background in the car pending |
+| – | Android Auto, first simple version: one car screen with status, charge, power and this trip, Start and Stop; the charge is read every 30 s while it is shown (0.26.0) | desk: unit tests (CarRowsTest, the 30 s charge read), traces unchanged. Desktop Head Unit with the Galaxy A37: stopped, Start without an adapter, demo. Reading with an adapter and the car pending (needs a Play internal-testing install) |
 | – | Updates also from meritrise/EVLiveCheck, the repository's next home (0.20.2) | desk: unit tests only. The move itself has not happened yet |
 | – | Ad fixes found on a phone (0.20.1): large banner at most 120 dp and only on screens 600 dp high or more, no ads under 400 dp, "not offered yet" text | 0.20.0 tried on a Galaxy A37, Android 17, test ads: Back, screen edges and the ad rule worked |
 | 3 | Diag: clear DTCs, one or all, with guards | desk: unit tests pass, APK builds. Car pending (H11) |
@@ -122,6 +123,22 @@ to the adapter line only while the car answers, and "waiting for the car" until 
   Export CSV writes all trips, with `soc_end_at`, the time the last charge was seen, to
   Download/EVDash (the app's own folder before Android 10); the page says where. In the demo,
   History shows no real trips and Export is off.
+
+**Android Auto (from 0.26.0, first simple version).** EVLiveCheck appears in the car's app
+list. One screen: **Status**, **Charge**, **Power** and **This trip** (distance, energy,
+kWh/100 km), with **Start** or **Stop**.
+- **Start** connects to the saved adapter and car, as Connect in the app; the phone app need
+  not be open. Without an adapter, Bluetooth permission or Bluetooth, the status says what to
+  do on the phone. **Stop** is the same as Stop in the app.
+- What it reads (owner, 2026-12-25): the history set of the table above, plus the **charge
+  every 30 s while the car screen is shown**. Nothing else is asked of the car. A charge that is
+  not fresh shows with its time ("77 % at 08:12").
+- The screen is refreshed at most every 5 s, at once when the state changes. During the demo
+  it only says that the demo runs on the phone.
+- A real car shows the app only when it was installed from Google Play (an internal test
+  track is enough); a sideloaded build runs only on the Desktop Head Unit. It is declared as
+  an IoT app, the only category that fits, so Play's review may still refuse it later.
+- The look is a first draft from the data the app has; a designed version follows.
 
 **Demo (from 0.23.0).** *No adapter yet? Try the demo* in the setup, or *Try the demo* on
 Settings, fills every page with made-up values: a 10 minute loop of parked, city with

@@ -223,6 +223,23 @@ class EnergyLogTest {
         assertTrue(asked.all { it in setOf(did(AIONV, Pid.CURRENT), did(AIONV, Pid.PACK_V), did(AIONV, Pid.SPEED)) })
         if (AIONV.has(Pid.MOTOR_RPM)) assertFalse(did(AIONV, Pid.MOTOR_RPM) in asked)
 
+        // The car screen (Android Auto, 0.26.0) adds the charge, at most every 30 s, nothing else.
+        val car = Rig(DemoLink(), MAXUS9)
+        car.live.recordOnly = true
+        car.live.learning = false
+        car.live.carShown = true
+        fun round(after: Long): Set<String> {
+            car.link.sent.clear(); car.now += after; car.live.cycle(Board.MAIN)
+            return car.link.sent.filter { it.startsWith("22") }.toSet()
+        }
+        val base = setOf(did(MAXUS9, Pid.CURRENT), did(MAXUS9, Pid.PACK_V), did(MAXUS9, Pid.MOTOR_RPM))
+        assertEquals(base + did(MAXUS9, Pid.SOC), round(0))
+        assertEquals("not again within 30 s", base, round(10_000))
+        assertEquals(base, round(10_000))
+        assertEquals("again after 30 s", base + did(MAXUS9, Pid.SOC), round(11_000))
+        car.live.carShown = false
+        assertEquals("car screen closed: the history set only", base, round(60_000))
+
         // With a screen the boards read as before.
         maxus.live.recordOnly = false
         maxus.link.sent.clear()

@@ -30,8 +30,8 @@ android {
         applicationId = "app.maxus9.dash"
         minSdk = 26
         targetSdk = 36
-        versionCode = 34
-        versionName = "0.25.0"
+        versionCode = 35
+        versionName = "0.26.0"
     }
     // github: APK on GitHub releases, installs its own updates (src/github).
     // play: AAB for Google Play, no updater and no install permissions (src/play).
@@ -74,10 +74,12 @@ kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarg
 
 dependencies {
     // The only outside libraries: Google's banner ads, the consent form (EEA/UK),
-    // Google Play Billing for "Remove ads" and, in the Play build, Play's update check.
+    // Google Play Billing for "Remove ads", the Android for Cars App Library (Android Auto,
+    // 0.26.0) and, in the Play build, Play's update check.
     implementation("com.google.android.gms:play-services-ads:25.6.0")
     implementation("com.google.android.ump:user-messaging-platform:4.0.0")
     implementation("com.android.billingclient:billing:9.2.1")
+    implementation("androidx.car.app:app:1.8.0")
     // Play build only: Play tells the app that a new version is on the store.
     "playImplementation"("com.google.android.play:app-update:2.1.0")
     if (project.hasProperty("dashReview")) {

@@ -1,13 +1,17 @@
 package app.maxus9.dash
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Handler
@@ -49,6 +53,8 @@ object LinkHub {
         fun onRecordingStopped()
         /** A finished trip was written: a History on screen can show it now. */
         fun onHistoryChanged() {}
+        /** Start was pressed on the car screen while the app is on the phone: start as Connect does. */
+        fun onStartFromCar() {}
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -86,6 +92,26 @@ object LinkHub {
     private var lastKm: Double? = null
     private var lastPer100: Double? = null
 
+    /** The car screen (Android Auto) while it is shown: told after every phase and snapshot. */
+    var carView: (() -> Unit)? = null
+    /** The car screen is shown: without a phone screen the charge is also read, every 30 s (owner, 0.26.0). */
+    var carShown = false
+        set(v) { field = v; if (::session.isInitialized) session.carShown = v }
+    /** The phone app is started (onStart to onStop): then it leads the link, also for Start on the car. */
+    var phoneStarted = false
+    /** The demo runs on the phone: nothing of it reaches the car screen. */
+    var demo = false
+        set(v) { field = v; carView?.invoke() }
+    /** The latest snapshot of this session, for the car screen; null after Stop. */
+    var last: Snapshot? = null; private set
+    /** The last charge the car gave in this session, and when (wall clock). */
+    var lastSoc: Int? = null; private set
+    var lastSocAt = 0L; private set
+    val tripKm get() = lastKm
+    val tripPer100 get() = lastPer100
+    var tripKwh: Double? = null; private set
+    val everAnswered get() = replies.everAnswered
+
     fun init(context: Context) {
         if (::app.isInitialized && app === context.applicationContext) return
         if (::session.isInitialized) session.stop()   // a new application (tests): start clean
@@ -121,6 +147,9 @@ object LinkHub {
         phase = null
         lastKm = null
         lastPer100 = null
+        last = null
+        lastSoc = null
+        tripKwh = null
         if (c.generic) {
             // Other car: nothing is recorded, so a service still running for the car before goes.
             closeTrip()
@@ -137,7 +166,80 @@ object LinkHub {
         running = null
         closeTrip()
         endService()
+        last = null
+        carView?.invoke()
     }
+
+    /** Why Start on the car screen did not start reading. */
+    enum class CarStart { STARTED, NO_BLUETOOTH, NOT_ALLOWED, BLUETOOTH_OFF, NO_ADAPTER, OTHER_CAR, DEMO, REFUSED }
+
+    /**
+     * Start on the car screen: the saved adapter and car, as Connect in the app. With the app on
+     * the phone screen the app starts itself, so both show the same. Nothing new is asked of the car.
+     */
+    @SuppressLint("MissingPermission")             // checked first
+    fun startSaved(): CarStart {
+        if (demo) return CarStart.DEMO
+        val bt = app.getSystemService(BluetoothManager::class.java)?.adapter ?: return CarStart.NO_BLUETOOTH
+        if (Build.VERSION.SDK_INT >= 31 &&
+            app.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) return CarStart.NOT_ALLOWED
+        if (!bt.isEnabled) return CarStart.BLUETOOTH_OFF
+        val c = savedCar()
+        if (c.generic) return CarStart.OTHER_CAR
+        val d = chosenDevice(bt) ?: return CarStart.NO_ADAPTER
+        prefs().edit().putBoolean("reading", true).apply()
+        val s = screen
+        if (phoneStarted && s != null) { s.onStartFromCar(); return CarStart.STARTED }
+        if (reads(c, d.device.address)) return CarStart.STARTED
+        val same = car?.id == c.id
+        useCar(c)
+        if (!same || trip == null || scale == null) {
+            val (t, sc) = freshTrip(c, keep = !prefs().getBoolean("autoReset", true))
+            trip = t; scale = sc; tripSaved = t.fullMinutes
+        }
+        visible = false                              // no phone screen: the history set only
+        return try { start(d, c); CarStart.STARTED }
+        catch (e: IllegalStateException) {           // Android refused the foreground service here
+            stopRecording(); CarStart.REFUSED
+        }
+    }
+
+    /** The car profiles in the app, as the screen loads them. */
+    fun cars(): List<CarProfile> = app.assets.list("cars").orEmpty().sorted()
+        .map { CarProfile.parse(app.assets.open("cars/$it").reader().use { r -> r.readText() }) }
+
+    /** The car chosen in the app (the first car before anything was chosen). */
+    fun savedCar(list: List<CarProfile> = cars()): CarProfile =
+        list.firstOrNull { it.id == prefs().getString("car", FIRST_CAR) } ?: list.first { it.id == FIRST_CAR }
+
+    /**
+     * The saved adapter, else the only paired device that looks like one. A BLE adapter is
+     * only ever used after the user picked it: no pairing stands between it and a stranger's.
+     */
+    @SuppressLint("MissingPermission")
+    fun chosenDevice(bt: BluetoothAdapter): Dongle? {
+        val p = prefs()
+        val saved = p.getString("device", null)
+        if (saved != null && p.getBoolean("deviceBle", false)) return Dongle(bt.getRemoteDevice(saved), true, p.getString("deviceName", null))
+        val paired = ObdSession.paired(bt)
+        val d = paired.firstOrNull { it.address == saved }
+            ?: paired.filter { d -> HINTS.any { (d.name ?: "").uppercase(Locale.ROOT).contains(it) } }.singleOrNull()
+        return d?.let { Dongle(it, false) }
+    }
+
+    /** A new trip of [c], or its saved one when [keep]. The distance is learned per car; the first car keeps the names used before there were several. */
+    fun freshTrip(c: CarProfile, keep: Boolean): Pair<Trip, TurnsPerKm> {
+        val old = if (keep) trips.load(c.id) else null
+        if (c.has(Pid.SPEED)) { val m = Trip.metres(); return Trip.restore(old, m, true) to m }
+        val of = if (c.id == FIRST_CAR) "" else "." + c.id
+        val p = prefs()
+        val s = TurnsPerKm(p.getFloat("learnedKm$of", 0f).toDouble(), p.getFloat("learnedTurns$of", 0f).toDouble()) { km, turns ->
+            p.edit().putFloat("learnedKm$of", km.toFloat()).putFloat("learnedTurns$of", turns.toFloat()).apply()
+        }
+        return Trip.restore(old, s) to s
+    }
+
+    private fun prefs() = app.getSharedPreferences("dash", 0)
 
     private fun endService() {
         if (!recording) return
@@ -167,6 +269,7 @@ object LinkHub {
         // NO_PROFILE comes every round for Other car without anything asked: it is no answer.
         if (p == Phase.LIVE || p == Phase.UNSURE) replies.answered(SystemClock.elapsedRealtime())
         screen?.onPhase(p, seconds)
+        carView?.invoke()
     }
 
     /** Every snapshot of the link: the trip and the history first, then the screen. */
@@ -178,8 +281,13 @@ object LinkHub {
         }
         val perKm = scale?.value
         session.learning = perKm == null
-        if (t != null) { lastKm = t.km(t.total); lastPer100 = t.per100(t.total) }
+        if (t != null) { lastKm = t.km(t.total); lastPer100 = t.per100(t.total); tripKwh = t.total.kwh }
         val now = SystemClock.elapsedRealtime()
+        last = s
+        s.dashSoc?.let { soc ->
+            lastSoc = soc.percent
+            lastSocAt = System.currentTimeMillis() - (now - (s.readAt(Pid.SOC) ?: now))
+        }
         replies.snapshot(s.readAt(Pid.CURRENT), now)
         energy?.let { e ->
             // Battery values only from what a screen shows now (review D4).
@@ -189,6 +297,7 @@ object LinkHub {
         }
         // A screen that is not shown would add the trip a second time and draw for nobody.
         if (visible) screen?.onSnapshot(s)
+        carView?.invoke()
     }
 
     /** Called by the service every 30 s: stops when the car has not answered for 5 minutes and no screen is open. */
@@ -219,6 +328,9 @@ object LinkHub {
     }
 
     private const val CHECKPOINT_MS = 60_000L
+    const val FIRST_CAR = "maxus9"
+    /** Names of paired devices that look like an OBD adapter. */
+    val HINTS = listOf("OBD", "ELM", "VLINK", "V-LINK")
 }
 
 /**

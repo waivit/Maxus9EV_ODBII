@@ -75,6 +75,8 @@ class ObdSession(
     @Volatile var recordOnly = false
     /** The distance per motor turn is still being learned, so the odometer is still read in [recordOnly]. */
     @Volatile var learning = true
+    /** The car screen shows the charge, so [recordOnly] also reads it now and then (see [LiveReader.carShown]). */
+    @Volatile var carShown = false
     /** Whether the car on this connection is the chosen model. */
     @Volatile var identity = Identity.ASKING; private set
     /** Service numbers of a BLE device the app does not know, for the Link page. */
@@ -259,6 +261,7 @@ class ObdSession(
                 val record = recordOnly
                 live.recordOnly = record
                 live.learning = learning
+                live.carShown = carShown
                 val begun = SystemClock.elapsedRealtime()
                 val watching = watch
                 if (watching != null) {
